@@ -1,0 +1,60 @@
+# Session context: rce-sentinel context engineering
+
+Record of the working sessions with Claude Code, written 2026-12-03. Covers what was asked, decided, built and what is still open. Owner: Prakhar Khurana.
+
+## 1. Earlier work (complete)
+
+- **Caveman mode.** A response-style skill that makes replies terse. A controlled test (12 questions, Haiku and Sonnet, 48 runs) showed about 50% fewer output tokens and about 45% lower answer cost, with about 90% of key points kept. 3 of 24 caveman answers had a minor error the normal answer avoided, so it is not lossless. Circulation material (PDF and MD) was produced and lives on the Desktop (`caveman-mode.md`). Source data: `docs/ab.json` and `docs/cave_summary.json` in rce-sentinel.
+
+## 2. Context-engineering plan (approved)
+
+The live Claude proxy (`claude_proxy.handle`) only rewrites `model` and appends a caveman skill block. It forwards history untouched, never touches `cache_control`, and has no compaction, rewind, gating, memory recall or per-success cost metering. All eight items were chosen as priority:
+
+| # | Item | Idea |
+|---|---|---|
+| 0 | Eval harness | Retention judge gates every later phase |
+| 1 | Compression | Stub old tool results, fixed slot order, compaction past 70% of window; edits frozen so the cache prefix stays byte-identical |
+| 4 | Rewind and gating | PreToolUse hook classifies read, reversible, irreversible; checkpoints via git shadow commits; `cli rewind` restores files and truncates history (VERY IMPORTANT) |
+| 2 | Concise by default | Caveman default, auto-off for debug, design, long-output |
+| 3 | Progressive disclosure | Skills and MCP schemas in 3 levels, loaded on demand |
+| 5 | Loop pruning | Detect repeated calls, stalled turns, exhausted budgets |
+| 7 | Routing and metering | Escalate model on failure; cost per successful task |
+| 6 | Memory | pgvector optional, session summaries recalled once per session |
+
+**Build order:** 0, 1, 4, 2, 3, 5, 7, 6. One branch per phase, merged only after the retention gate passes. Full plan: `/Users/prakharkhurana/.claude/plans/starry-dancing-crab.md`.
+
+**Retention gate:** pooled kept rate sum(kept x points) / sum(points) >= 0.90 and zero new errors.
+
+## 3. Phase 0 (eval harness): built, reviewed PASS on mocks
+
+Built as 9 modules by 5 parallel builder subagents and checked by one reviewer subagent against the project's established truth. Branch `phase0/retention-eval`.
+
+- `context/registry.py`: transform registry (`register`, `get`, `names`), built-in `baseline`.
+- `bench/corpus.py`: loads 12 unique cases from `docs/ab.json`, optional sessions JSON/JSONL, optional DB replay (read-only; no `conversations` table exists yet).
+- `memory/store.py`: new `retention_runs` table with insert and list helpers.
+- `bench/judge_retention.py`: judge extracts key points of answer A, scores coverage in B, counts new errors. Hardened with a per-call random delimiter, fence neutralising, a dedicated system prompt, strict maths and one retry.
+- `bench/retention.py`: `run_pair`, `make_ask`, canary retention for multi-turn, `gate`.
+- `cli.py`: `cli retention --baseline normal --variant NAME [--cases N] [--judge] [--model] [--sessions FILE] [--verbose]`. Exit codes: 0 pass, 1 gate fail or errored case, 2 unknown transform, load error or usage error.
+- Tests: 22 new tests across six files. Full suite and ruff green when this file was written.
+
+**Cache columns** in the report are provider-reported only. `cache_write` is always 0 because `LLMResult` has no such field.
+
+## 4. Decisions and constraints
+
+- Runs on the Claude Code seat plus local models; OpenRouter is blocked on this machine.
+- Transforms are client-side in Phase 0, so no proxy change yet.
+- Never run delete or destructive DB commands on a shared test DB.
+- Never push a fix without a real, inspected end-to-end output.
+- Code comments under 12 words. Caveman reply style active in chat.
+
+## 5. Open items
+
+1. Phase 0 is unmeasured on a live model. The plan's 12 questions plus 5 real sessions gate has not run. Needs a working judge (seat set) and spends real tokens (`--cases 3` for a small run).
+2. No real sessions file exists. `sentinel.db` holds no message bodies, so the proxy must record them.
+3. Known minor: an unknown `--judge` and an unavailable judge both exit 2.
+4. **Hermes Agent as an eval agent.** The installer failed: `git clone` of github.com returned `Connection reset by peer`. Likely a firewall or VPN, similar to the OpenRouter block. Diagnose with `curl -I https://github.com`, `git ls-remote https://github.com/NousResearch/hermes-agent.git HEAD`, `env | grep -i proxy`. Fixes: set `http.version HTTP/1.1`, set a proxy, change network, or download a tarball. If it stays blocked, run Hermes elsewhere and call it via an OpenAI-style API. (Note: `git ls-remote` to this repo's origin worked on 2026-12-03, so github.com is reachable now.)
+5. Phases 1 to 7 remain.
+
+## 6. Push notes
+
+Pushed with `.gitignore` respected: `.venv`, `node_modules`, caches and `.rce-sentinel/` local state (including `sentinel.db` and session sandboxes) are intentionally excluded, as they hold local data and are regenerable or sensitive.
