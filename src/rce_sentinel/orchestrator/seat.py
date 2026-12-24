@@ -56,7 +56,9 @@ def claude_bin() -> str | None:
 
 
 def wire_id(spec: ModelSpec) -> str:
-    """'seat/claude-haiku-5-5' -> 'claude-haiku-5-5'."""
+    """'seat/claude-haiku-5-5' -> 'claude-haiku-5-5'; an explicit `wire` name wins."""
+    if spec.wire:
+        return spec.wire
     return spec.id.split("/", 1)[1] if spec.id.startswith("seat/") else spec.id
 
 

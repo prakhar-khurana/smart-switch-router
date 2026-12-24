@@ -53,8 +53,22 @@ Built as 9 modules by 5 parallel builder subagents and checked by one reviewer s
 2. No real sessions file exists. `sentinel.db` holds no message bodies, so the proxy must record them.
 3. Known minor: an unknown `--judge` and an unavailable judge both exit 2.
 4. **Hermes Agent as an eval agent.** The installer failed: `git clone` of github.com returned `Connection reset by peer`. Likely a firewall or VPN, similar to the OpenRouter block. Diagnose with `curl -I https://github.com`, `git ls-remote https://github.com/NousResearch/hermes-agent.git HEAD`, `env | grep -i proxy`. Fixes: set `http.version HTTP/1.1`, set a proxy, change network, or download a tarball. If it stays blocked, run Hermes elsewhere and call it via an OpenAI-style API. (Note: `git ls-remote` to this repo's origin worked on 2026-12-03, so github.com is reachable now.)
-5. Phases 1 to 7 remain.
+5. Phases 1 to 7 of the plan, as of 2026-12-25 (they were written for the proxy; the coding harness in section 7 now covers part of them):
+   - 1 Compression: covered in the harness (frozen signed checkpoints, `recall`). Not in the proxy.
+   - 4 Rewind and gating: covered in the harness (approvals by risk, rewind of conversation and files). What commands did cannot be undone; there are no git shadow commits.
+   - 7 Routing: rule-based routing and fallback on failure. No escalation on poor results and no cost per successful task.
+   - 2, 3, 5 and 6 (concise by default, skills and MCP, loop pruning, memory across sessions) are not started in the harness. It has a step limit and a spend limit only.
+6. The harness has not been run against a live keyed API (Anthropic, OpenAI, Gemini, DeepSeek), only against a strict stub.
+7. The retention check on the harness is one run of one synthetic session. It needs several long real sessions and the 0.90 gate.
 
 ## 6. Push notes
 
 Pushed with `.gitignore` respected: `.venv`, `node_modules`, caches and `.rce-sentinel/` local state (including `sentinel.db` and session sandboxes) are intentionally excluded, as they hold local data and are regenerable or sensitive.
+
+## 7. Coding harness (2026-12-24)
+
+**Goal, as clarified by the owner:** a universal coding harness in the style of Claude Code or OpenClaw that works with every model, with context packaging built in, so that using several models loses no accuracy and switching adds no delay. It is not a tool for migrating work from one AI to another.
+
+- **Built:** `src/rce_sentinel/harness/`, started with `rce-sentinel app <folder>`. See "Coding harness" in the README.
+- **Design rule:** the log is append-only and neutral. Views are derived from it, and the system prompt, tool text and checkpoints never change within a session. This keeps provider caches and thinking blocks valid.
+- **Claude login:** the `seat` provider uses the owner's own `claude` login, for personal use. A product offered to others needs API keys, because Anthropic does not allow third-party products to offer claude.ai login without approval.

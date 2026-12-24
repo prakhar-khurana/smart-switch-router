@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>smart-switch-router</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<aside id="side" aria-label="Sessions">
+  <div class="brand"><img src="icon.svg" alt="" width="20" height="20"><span>smart-switch-router</span></div>
+  <p id="folder" class="folder"></p>
+  <button id="new" class="btn wide" type="button">New session</button>
+  <nav id="sessions"></nav>
+</aside>
+
+<main>
+  <header id="top">
+    <button id="show-side" class="btn quiet narrow-only" type="button" aria-expanded="false">Sessions</button>
+    <h1 id="title">New session</h1>
+    <span id="spend" class="num" title="Spend at API list prices, and this session's limit"></span>
+    <button id="show-panel" class="btn quiet" type="button" aria-expanded="true">Details</button>
+  </header>
+
+  <div id="log" tabindex="0" aria-label="Conversation"><div id="feed"></div></div>
+
+  <form id="dock">
+    <p id="next" role="status"></p>
+    <div id="box">
+      <textarea id="text" rows="2" aria-label="Message" placeholder="Describe a change, a bug, or a question about this code"></textarea>
+      <div id="bar">
+        <label>Model <select id="model"></select></label>
+        <label>Permissions
+          <select id="approve">
+            <option value="ask">Ask before changes</option>
+            <option value="edits">Edit files, ask for commands</option>
+            <option value="full">Edit files and run commands</option>
+          </select>
+        </label>
+        <span class="grow"></span>
+        <button id="again" class="btn" type="button" hidden>Continue</button>
+        <button id="stop" class="btn" type="button" hidden>Stop</button>
+        <button id="send" class="btn main" type="submit">Send</button>
+      </div>
+    </div>
+  </form>
+</main>
+
+<aside id="panel" aria-label="Details">
+  <div role="tablist" class="tabs">
+    <button role="tab" id="tab-context" aria-controls="pane-context" aria-selected="true" type="button">Context</button>
+    <button role="tab" id="tab-changes" aria-controls="pane-changes" aria-selected="false" type="button">Changes</button>
+    <button role="tab" id="tab-models" aria-controls="pane-models" aria-selected="false" type="button">Models</button>
+  </div>
+  <section role="tabpanel" id="pane-context" aria-labelledby="tab-context"></section>
+  <section role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden></section>
+  <section role="tabpanel" id="pane-models" aria-labelledby="tab-models" hidden></section>
+</aside>
+</body>
+</html>

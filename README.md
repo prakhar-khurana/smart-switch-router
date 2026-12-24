@@ -15,6 +15,8 @@
 | **Decides on** | n/a | **expected cost** (price + waiting time + measured redo rate), **monthly allowance**, **privacy** (local only), **token window**, **token quota**, **bad answer**, **access failure** |
 | **Try it** | `rce-sentinel trace --file demo/prompts/1_flask_injection.py` | `RCE_SENTINEL_QUOTA="apple-foundationmodel=1500" rce-sentinel trace --file demo/prompts/5_multi_endpoint_service.py` |
 
+There is also a [coding harness](#coding-harness-one-conversation-any-model): an agent with file and command tools and a local web app, where any model can take over a conversation at any point.
+
 They work together: RCE-Sentinel finds the suspicious code with fast rules (no AI, no tokens), and Smart Switching decides which model reviews the ambiguous cases.
 
 ### Problem Statement & Intended Users
@@ -327,6 +329,39 @@ Replies carry `x-rce-cache: hit|miss|bypass`; hits add `x-rce-cache-age-s` and `
 
 With `RCE_SENTINEL_PROXY_TOKEN` set, every route except `/health` needs the token: header `x-rce-token`, or `Authorization: Bearer <token>` on the OpenAI routes (on the Claude routes the Bearer header is your Claude login and is never treated as the token). For Claude Code, set `ANTHROPIC_CUSTOM_HEADERS="x-rce-token: <token>"`. The token is stripped before anything goes upstream. `serve --host 0.0.0.0` without a token is refused.
 
+### Coding harness: one conversation, any model
+
+```bash
+rce-sentinel app path/to/project      # opens the web app on 127.0.0.1:8790
+rce-sentinel app . --port 9000 --no-open
+```
+
+An agent that reads, searches, edits and runs commands in one project folder. Pick a model for each message, or leave it on Automatic. The next model carries on with the same conversation, files and decisions.
+
+**How context moves.** The session is one append-only log in a neutral format. Every model gets its own rendering of that log, built locally with no model call, so a switch has nothing to migrate:
+
+- **It fits the window:** the model reads the whole conversation, tool calls and results included.
+- **It does not fit:** the model reads a signed pack of the older part (your requests word for word, decisions, plan, files) and the recent turns as written. The `recall` tool returns any original message or tool output, so shortening is never final.
+- **A single message too large for a model** is refused with a message, never cut without notice.
+
+**Models.** Four native formats (OpenAI chat, OpenAI Responses, Anthropic Messages, Gemini), any OpenAI-compatible server, local Ollama models (found automatically), and Claude through your own `claude` login. Models without tool calling use a text protocol. Models and limits are in [config/harness.yaml](config/harness.yaml), merged over `models.yaml`; the scanner, proxy and benchmark do not read it. Automatic picks by rules and falls back when a model fails; a model you picked yourself is never replaced.
+
+**Approvals.** Ask before changes (default), edit files freely, or edit files and run commands. Files that look like secrets always need approval. File tools stay inside the project folder and out of `.git` and `.rce-sentinel`; provider API keys are removed from the environment of commands.
+
+**Rewind.** Every message has a Rewind button that takes the conversation back to just before it and restores files changed by the edit tools. It refuses to restore over a file that something else changed since, and it cannot undo what commands did; it says how many ran.
+
+**Measured** (2026-12-24, one run, 10 facts plus one value that appears only in old tool output):
+
+| Reader | Context | Facts kept | Buried value |
+| :--- | :--- | :--- | :--- |
+| Claude Haiku 5.5 | whole, 28,945 tokens | 10/10 | found |
+| Claude Haiku 5.5 | packed, 6,497 tokens | 10/10 | found with `recall` |
+| Claude Sonnet 5.6 | whole, 28,945 tokens | 10/10 | found |
+| Claude Sonnet 5.6 | packed, 6,497 tokens | 10/10 | found with `recall` |
+| llama3.2:3b | packed, 1,048 tokens | 10/10 | missed |
+
+Building the context took 0.03 to 0.32 ms. The new model still has to read it: first words came after about 3 to 5 s in live switches to llama3.2:3b. Picking a local model starts that reading while you type; for paid models this is off unless `prewarm_paid` is set, because it costs a cache write.
+
 ### Switch test: hand context between models
 
 ```bash
@@ -546,7 +581,7 @@ Every model that ran was local or free-plan, so actual spend is $0. The baseline
 
 ```bash
 cd tools/rce-sentinel && source .venv/bin/activate
-pytest            # 295 tests (offline, no keys, no model servers)
+pytest            # offline, no keys, no model servers
 ruff check .      # All checks passed!
 ```
 
@@ -560,12 +595,16 @@ ruff check .      # All checks passed!
 - **Proxy**: `test_proxy.py` (auto routing headers, SSE streaming, outcome endpoint, pass-through of body and key to a stub upstream, usage capture, session handoff log, chat-only models, 502 on unreachable upstream, answer-cache hits as JSON and as a stream, bypass, skills in the forwarded system message, token on every route, non-loopback bind refused), `test_claude_proxy.py` (also: skills after Claude Code's cache breakpoints, none on small calls or log-only, kept on fallback, proxy token checked and never forwarded).
 - **Skills and answer cache**: `test_skills.py` (policy and env, idempotent injection into both request shapes), `test_answers.py` (key fields, signatures, expiry, eviction, stream reassembly with tool calls).
 - **Posture**: `test_posture.py` (owner-only key and database, git exposure, short token, forged rows).
+- **Coding harness**: `test_harness.py` (all four API formats reading a history written by the others against a strict stub, thinking blocks, packing and recall, fallback, approvals, stop, restart after a crash, rewind, workspace sandbox, server access checks).
 - **CLI**: `test_live.py` (live progress log).
 
 ---
 
 ## Known Limitations
 
+- **The harness has run live only on Claude through the `claude` login and on llama3.2:3b.** The Anthropic, OpenAI, Gemini and other keyed APIs are tested against a stub; no keys were available.
+- **Harness commands are not sandboxed.** A command you approve runs with your user's rights and network. "Edit files and run commands" approves all of them, so use it only on projects and prompts you trust.
+- **Equal context is not equal skill.** A small model can be given every fact and still use it badly, and one vendor's hidden reasoning cannot be read by another vendor's model.
 - **Small models are weak reviewers.** Apple's on-device ~3B model is slow and unpredictable (7 to 50 s per call) and often fails the evidence check; a 3B verifier often dissents on correct verdicts. The design absorbs this, but it costs time.
 - **The token-window switch is unit-tested, not shown live**, because demo prompts are short (see the table above).
 - **Expected-cost routing starts from guesses.** Until a model has 8 real calls, per-tier priors are used and the plain cheapest-first cascade runs. `$50/h` for a waiting developer and `$1` for a wrong verdict are defaults to tune in `policy.yaml`, not measurements. Overturn rates need shadow runs or later corrections to be measured at all.
@@ -597,8 +636,9 @@ ruff check .      # All checks passed!
 - **Memory shield** (ideas from [adk-memshield](https://github.com/aalishan001/adk-memshield), Apache-2.0; no code copied): stored verdicts, facts, cached answers and context packs are HMAC-signed, repo-scoped, and trust-levelled. Bad signatures are ignored and reported. An unverified "safe" is never served. Model text that another model will later read is screened before it is written (a pre-write hook): an instruction-like fact reason is withheld and demoted, and such pack items are dropped. The database is created owner-only (`0600`).
 - **Posture check** (adk-memshield's `verify_rls_posture` idea): `rce-sentinel doctor --posture` checks the signing key and database are owner-only, the state directory is git-ignored, the proxy token is long enough, and every cached row verifies; it exits non-zero on a failure. `doctor` runs it before the model checks.
 - **Proxy access**: loopback only by default; anything wider needs `RCE_SENTINEL_PROXY_TOKEN`, compared in constant time and never forwarded.
+- **Coding harness**: always on loopback, with a new token each run, and Host and Origin checks on every request. Conversations are stored in the project under `.rce-sentinel/harness/` (owner-only, git-ignored) and hold file contents and command output in plain text. Whichever model you pick receives the conversation, including what earlier models read. A packed context is HMAC-signed.
 - **Agent messages**: signed per run, bound to sender and recipient, role-checked, hash-chained, replay-protected, trust-capped, logged by hash only.
-- **No execution, no payloads**: scanned code, proof-of-concept code, and anything from intel is never run. Intel keeps metadata only.
+- **No execution, no payloads** (scanner and intel agent; the harness runs commands you approve): scanned code, proof-of-concept code, and anything from intel is never run. Intel keeps metadata only.
 - **Outbound allowlist**: HTTP goes only to hosts in `sources.yaml` (https, no redirects, size cap). URLs inside fetched text or model output are never fetched.
 - **Linters**: scanned files are copied to a temp directory and linted with our own config; a repo's ESLint config and `eslint-disable` comments are ignored. ESLint packages are pinned and installed with `--ignore-scripts`.
 - **Failures are announced**: a dropped model or a replaced second-opinion model is reported, never silent.
@@ -609,6 +649,7 @@ ruff check .      # All checks passed!
 
 ## Future Improvements
 
+- [ ] Coding harness: live checks on the keyed APIs, MCP servers and skills, an OS-level sandbox for commands, a file tree and editor, and a retention gate on long real sessions.
 - [ ] Show the token-window switch live with a long-function prompt, and a benchmark of detection accuracy across models.
 - [ ] Per-prompt (contextual) routing: score models by task features such as sink type and snippet size, not one rate per model.
 - [ ] A one-command `doctor --fix` that starts missing model servers.

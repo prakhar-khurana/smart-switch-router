@@ -1,0 +1,34 @@
+# Models and limits for the coding harness (`rce-sentinel app`), merged over models.yaml.
+# The scanner, proxy and benchmark never read this file, so their routing is unchanged.
+#
+# `wire` is the model name sent to the API when it differs from the id shown in the app.
+# Any OpenAI-compatible server works: add a provider with `base_url` and `api_key_env`
+# (or `local: true`), then list its models. Local Ollama models are found on their own.
+
+session:
+  max_usd: 2.0              # stop a session past this API-equivalent spend
+  max_steps: 60             # model calls per user message
+  max_output_tokens: 32000  # per call; small-window models get a quarter of their window
+  command_timeout_s: 120
+  prewarm_paid: false       # also pre-warm paid models on switch (costs one cache write)
+
+providers:
+  anthropic:
+    base_url: https://api.anthropic.com/v1
+    api_key_env: ANTHROPIC_API_KEY
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+
+# Anthropic prices checked 2026-12-24 in the Claude API docs. OpenAI prices are copied from
+# the models.yaml entries for the same models; verify them before relying on cost figures.
+tiers:
+  tier1:
+    - { id: api/claude-haiku-5-5, wire: claude-haiku-5-5, provider: anthropic, api: messages, family: anthropic, price_in: 0.10, price_out: 0.50, price_cached_in: 0.01, long_above: 100000, long_scale: 5, context_tokens: 1000000, uses: [dev], quality: 0.62, tps: 120 }
+    - { id: api/gpt-6-luna, wire: gpt-6-luna, provider: openai, api: responses, family: openai, price_in: 0.10, price_out: 0.50, price_cached_in: 0.01, context_tokens: 1050000, uses: [dev], quality: 0.6, tps: 130 }
+  tier3:
+    - { id: api/claude-sonnet-5-6, wire: claude-sonnet-5-6, provider: anthropic, api: messages, family: anthropic, price_in: 2.0, price_out: 10.0, price_cached_in: 0.10, context_tokens: 1000000, uses: [dev], quality: 0.89, tps: 60 }
+    - { id: api/claude-opus-5-6, wire: claude-opus-5-6, provider: anthropic, api: messages, family: anthropic, price_in: 4.0, price_out: 20.0, price_cached_in: 0.20, context_tokens: 1000000, uses: [dev], quality: 0.94, tps: 40 }
+    - { id: api/gpt-6.1-sol, wire: gpt-6.1-sol, provider: openai, api: responses, family: openai, price_in: 2.0, price_out: 10.0, price_cached_in: 0.10, context_tokens: 1050000, uses: [dev], quality: 0.9, tps: 60 }
+    - { id: seat/claude-sonnet-5-6, provider: seat, family: anthropic, price_in: 2.0, price_out: 10.0, price_cached_in: 0.10, context_tokens: 1000000, uses: [dev], quality: 0.89, tps: 60 }
+    - { id: seat/claude-opus-5-6, provider: seat, family: anthropic, price_in: 4.0, price_out: 20.0, price_cached_in: 0.20, context_tokens: 1000000, uses: [dev], quality: 0.94, tps: 40 }

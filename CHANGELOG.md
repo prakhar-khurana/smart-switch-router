@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Coding harness** (`harness/`, `rce-sentinel app [folder]`): an agent with file, search,
+  command, note and recall tools, and a local web app. Any model can take over a conversation
+  at any point. One append-only log is rendered for each model: whole when it fits, otherwise
+  as a signed pack plus recent turns, with every original available through `recall`.
+- Native streaming and tool calls for OpenAI chat, OpenAI Responses, Anthropic Messages and
+  Gemini, and a text protocol for the Claude CLI and models without tool calling.
+- Rewind to any message, with files restored unless something else changed them.
+- `config/harness.yaml`: models and limits read only by the harness.
+- `wire` on a model entry: the name sent to the API when it differs from the id.
+
 ## 0.2.0 (2026-11-20)
 
 ### Added

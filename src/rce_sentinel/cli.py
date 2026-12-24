@@ -443,6 +443,37 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_app(args: argparse.Namespace) -> int:
+    import webbrowser
+
+    from rce_sentinel.harness.server import make_app
+    from rce_sentinel.harness.session import Engine
+    from rce_sentinel.memory.store import Store
+
+    root = Path(args.folder or args.repo or ".").expanduser().resolve()
+    if not root.is_dir():
+        print(f"app: {root} is not a folder", file=sys.stderr)
+        return 2
+    settings = load_settings(root)
+    engine = Engine(settings, Store(settings.db_path), root)
+    try:
+        server, link = make_app(engine, args.port)
+    except OSError as exc:
+        print(f"app: cannot listen on port {args.port}: {exc.strerror}", file=sys.stderr)
+        return 2
+    print(f"workspace: {root}\nopen: {link}\n(the link holds this run's token; "
+          "Ctrl-C stops)", flush=True)
+    if not args.no_open:
+        webbrowser.open(link)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def usage_summary(store: Any, since: float) -> dict[str, Any]:
     """Claude Code traffic through the proxy: tokens, cache, cost, and routing rules."""
     rows = [dict(r) for r in store.execute(
@@ -768,6 +799,10 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--sessions", default=None, help="JSON/JSONL of {id, messages} cases")
     rt.add_argument("--judge", default=None, help="judge model id or bench set name")
     rt.add_argument("--model", default=None, help="model that answers each case")
+    ap = sub.add_parser("app", help="coding harness: agent, tools and web app, any model")
+    ap.add_argument("folder", nargs="?", help="project to work in (default: this folder)")
+    ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--no-open", action="store_true", help="do not open the browser")
     sv = sub.add_parser("serve", help="OpenAI-compatible proxy; model 'auto' routes")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8787)
@@ -785,6 +820,7 @@ HANDLERS = {"install-hooks": cmd_install_hooks, "scan": cmd_scan, "hook": cmd_ho
             "cost-report": cmd_cost_report, "cache": cmd_cache, "osv-import": cmd_osv_import,
             "route": cmd_route, "session": cmd_session, "outcome": cmd_outcome,
             "calibrate": cmd_calibrate, "bench": cmd_bench, "serve": cmd_serve,
+            "app": cmd_app,
             "usage": cmd_usage, "retention": cmd_retention, "vectors": cmd_vectors}
 
 
