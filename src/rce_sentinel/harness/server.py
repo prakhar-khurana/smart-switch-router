@@ -169,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"workspace": str(eng.workspace.root), "approvals": APPROVALS,
                 "models": catalog.listing(eng.reg), "sessions": rows, "max_usd": eng.max_usd,
                 "prefs": {**asdict(eng.personal.prefs), "default_usd": eng.default_usd},
-                "kinds": TASK_HELP, "suggested": eng.suggestions()}
+                "kinds": TASK_HELP, "suggested": eng.suggestions(), "pairs": eng.personal.pairs()}
 
     def _for_session(self, method: str, s: Session, what: str, query: dict[str, str]) -> None:
         if method == "GET":

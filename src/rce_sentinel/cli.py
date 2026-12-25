@@ -537,6 +537,76 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_switch_test(args: argparse.Namespace) -> int:
+    from rce_sentinel.harness import catalog, switchlab
+
+    engine = _harness("switch-test", args.repo)
+    if engine is None:
+        return 2
+
+    def table() -> None:
+        rows = engine.personal.pairs()
+        if not rows:
+            print("no switch tests yet; run: rce-sentinel switch-test")
+            return
+        print(f"\n{'mode':<8} {'first model':<30} {'then':<30} {'passed':>7} {'rules kept':>11}"
+              f" {'alone':>7}")
+        for r in rows:
+            alone = f"{r['alone_ok']}/{r['alone_n']}" if "alone_n" in r else ""
+            mark = "  worse" if r.get("worse") else ""
+            print(f"{r['mode']:<8} {r['a']:<30} {r['b'] if r['a'] != r['b'] else '(alone)':<30} "
+                  f"{r['ok']}/{r['n']:<5} {r['kept']:>5}/{r['facts']:<5} {alone:>7}{mark}")
+        print("worse: this few passes would happen by chance less than 1 time in 20, with at "
+              "least 5 runs on each side. Anything else is not proof of a difference.")
+
+    if args.report:
+        table()
+        return 0
+
+    def names(text: str) -> list[str]:
+        return list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
+
+    known = {m["id"]: m for m in catalog.listing(engine.reg)}
+    models = names(args.models)
+    if not models:   # the ones this user works with, then the ones suggested to them
+        mine = [*engine.personal.favourites(), *(r["model"] for r in engine.suggestions())]
+        models = [m for m in dict.fromkeys(mine) if known.get(m, {}).get("available")][:2]
+    if len(models) < 2:
+        ready = ", ".join(m for m, r in known.items() if r["available"]) or "none"
+        print(f"switch-test: name two or more models with --models a,b. Ready: {ready}",
+              file=sys.stderr)
+        return 2
+    all_tasks = {t.id: t for t in switchlab.TASKS}
+    tasks, modes = names(args.tasks) or list(all_tasks), names(args.modes)
+    for what, given, valid in (("model", models, known), ("task", tasks, all_tasks),
+                               ("mode", modes, switchlab.MODES)):
+        if bad := [x for x in given if x not in valid]:
+            print(f"switch-test: unknown {what} {', '.join(bad)}. Known: {', '.join(valid)}",
+                  file=sys.stderr)
+            return 2
+    if off := [f"{m} ({known[m]['why']})" for m in models if not known[m]["available"]]:
+        print(f"switch-test: not ready: {', '.join(off)}", file=sys.stderr)
+        return 2
+    jobs = switchlab.plan(models, modes, [all_tasks[t] for t in tasks], max(args.runs, 1))
+    print(f"{len(jobs)} runs with {' and '.join(models)}. The models edit files and run commands "
+          "without asking, each run in its own temporary folder. That folder is not a sandbox. "
+          f"No run starts after ${args.max_usd:.2f} is spent.", flush=True)
+
+    def show(r: Any, spent: float) -> None:
+        who = r.b if r.a == r.b else f"{r.a} > {r.b}"
+        result = "ERROR" if r.error else "pass" if r.ok else "fail"
+        print(f"{r.task:<9} {r.mode:<8} {who:<58} {result:<5}  rules "
+              f"{sum(r.facts.values())}/{len(r.facts)}  {r.seconds:5.0f}s  ${spent:.3f} so far"
+              f"{'  ' + r.error[:120] if r.error else ''}", flush=True)
+
+    _, why = switchlab.run(engine, jobs, max_usd=args.max_usd, show=show,
+                           at_once=min(max(args.at_once, 1), 8))
+    if why:
+        print(why)
+    table()
+    return 0
+
+
 def usage_summary(store: Any, since: float) -> dict[str, Any]:
     """Claude Code traffic through the proxy: tokens, cache, cost, and routing rules."""
     rows = [dict(r) for r in store.execute(
@@ -866,6 +936,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("folder", nargs="?", help="project to work in (default: this folder)")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
+    st = sub.add_parser("switch-test", help="measure what switching between your models costs")
+    st.add_argument("--models", default="",
+                    help="model ids, comma separated (default: the two you use most)")
+    st.add_argument("--modes", default="switch,stopped")
+    st.add_argument("--tasks", default="", help="task ids, comma separated (default: all)")
+    st.add_argument("--runs", type=int, default=1, help="repeats of every combination")
+    st.add_argument("--max-usd", type=float, default=2.0,
+                    help="start no run once this much is spent (default: 2.00)")
+    st.add_argument("--at-once", type=int, default=3, help="runs side by side (default: 3)")
+    st.add_argument("--report", action="store_true", help="only show past results")
     ho = sub.add_parser("handoff", help="move conversations in and out: ATIF v2.0, HANDOFF.md")
     ho.add_argument("action", choices=["list", "export", "import", "check"])
     ho.add_argument("what", nargs="?", default="",
@@ -892,7 +972,7 @@ HANDLERS = {"install-hooks": cmd_install_hooks, "scan": cmd_scan, "hook": cmd_ho
             "cost-report": cmd_cost_report, "cache": cmd_cache, "osv-import": cmd_osv_import,
             "route": cmd_route, "session": cmd_session, "outcome": cmd_outcome,
             "calibrate": cmd_calibrate, "bench": cmd_bench, "serve": cmd_serve,
-            "app": cmd_app, "handoff": cmd_handoff,
+            "app": cmd_app, "handoff": cmd_handoff, "switch-test": cmd_switch_test,
             "usage": cmd_usage, "retention": cmd_retention, "vectors": cmd_vectors}
 
 

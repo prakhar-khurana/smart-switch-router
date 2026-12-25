@@ -154,7 +154,8 @@ legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 
 /* composer */
 #dock { padding: 0 24px 16px; }
-#next, #box { max-width: 780px; margin: 0 auto; }
+#next, #box, #warning { max-width: 780px; margin: 0 auto; }
+#warning { background: var(--warn-bg); color: var(--warn); }
 #next { min-height: 21px; margin-bottom: 5px; color: var(--soft); font-size: 12.5px; }
 #box { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 #box:focus-within { border-color: var(--accent); }

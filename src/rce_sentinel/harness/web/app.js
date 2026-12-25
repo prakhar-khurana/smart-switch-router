@@ -412,6 +412,7 @@ async function context() {
   if (!app.ready) return;
   if (!sid) {
     $("next").textContent = "";
+    $("warning").hidden = true;
     pane.replaceChildren(el("p", { class: "dim" }, "Shows what the next model will read, once a conversation has started."));
     return;
   }
@@ -427,6 +428,8 @@ async function context() {
   if (app.busy) $("next").textContent = v.model !== "auto" && app.model && v.model !== app.model ? `${name} takes over after the current step` : "";
   else if (v.tokens > v.budget * 1.1) $("next").textContent = `The last messages alone are too long for ${name}. Pick a model with a larger window.`;
   else $("next").textContent = v.tokens > 1 && v.model !== "auto" ? `Next: ${name} reads ${reads(v)}${also || ""}` : "";
+  $("warning").textContent = v.warning;
+  $("warning").hidden = !v.warning;
   const fill = el("div");
   fill.style.width = `${Math.min(100, (100 * v.tokens) / Math.max(v.budget, 1))}%`;
   const moves = app.steps.filter((s) => s.switched_from);

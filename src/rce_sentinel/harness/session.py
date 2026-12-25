@@ -814,6 +814,10 @@ class Engine:
         if (current and warm and self.reg.is_available(current)
                 and sel.model.price_out <= current.price_out):
             return current, f"auto: {tags.top_task}; kept, its cache is warm"
+        if (current and self.reg.is_available(current)
+                and self.personal.warning(current.id, sel.model.id)):
+            return current, (f"auto: {tags.top_task}; kept, your switch tests found "
+                             f"{sel.model.id} worse after a switch from it")
         return sel.model, f"auto: {tags.top_task}, {sel.start_tier}"
 
     def fallback(self, spec: ModelSpec, tried: set[str]) -> ModelSpec | None:
@@ -829,7 +833,7 @@ class Engine:
         ev, prev = s.evidence(), s.last_model
         info = s.meta.get("project") or {}
         out = {"model": "auto", "mode": "full", "tokens": 0, "budget": 0, "ms": 0.0,
-               "recallable": 0, "pack": "", "from": "", "note": "",
+               "recallable": 0, "pack": "", "from": "", "note": "", "warning": "",
                "work": {**ev.to_dict(), "why": evidence.ENDINGS.get(ev.ended, "")},
                "project": {k: info.get(k) for k in ("files", "nested", "cut")},
                "hidden": self.rules.hidden_env()}
@@ -839,7 +843,7 @@ class Engine:
         v = s.view(spec, keep=False)
         out["note"] = evidence.note(ev, prev, spec.id, middle=s.busy)
         if prev != spec.id:
-            out["from"] = prev
+            out |= {"from": prev, "warning": self.personal.warning(prev, spec.id)}
         return out | {"model": spec.id, "mode": v.mode, "tokens": v.tokens, "budget": v.budget,
                       "ms": round(v.ms, 2), "recallable": v.recallable, "pack": v.pack}
 

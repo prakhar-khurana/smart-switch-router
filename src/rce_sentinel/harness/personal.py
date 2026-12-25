@@ -10,6 +10,7 @@ the suggestions move away from the starting estimates as evidence comes in.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -27,6 +28,11 @@ from rce_sentinel.preeval.tags import TASK_HELP, TASK_TYPES, Tags, rule_tags
 PRIORITIES = {"quality": (200.0, 0.007), "balanced": (50.0, 0.014), "speed": (50.0, 0.06),
               "cost": (12.0, 0.003)}
 DEFAULT_WORK = ("edit", "debug", "build", "explain")
+MIN_PAIR = 5      # runs per side before a switch test may warn
+_TESTS = """CREATE TABLE IF NOT EXISTS switch_tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT, task TEXT, mode TEXT, model_from TEXT,
+  model_to TEXT, ok INTEGER, kept INTEGER, facts INTEGER, cost REAL, seconds REAL,
+  error TEXT, ts REAL)"""
 
 
 @dataclass
@@ -54,6 +60,7 @@ class Personal:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.path = self.folder / "harness-prefs.json"
         self.store = Store(self.folder / "learned.db")
+        self.store.execute(_TESTS)
         try:
             raw = json.loads(self.path.read_text())
             self.prefs = Prefs(**{k: v for k, v in raw.items() if k in Prefs().__dict__})
@@ -134,3 +141,49 @@ class Personal:
                 out.append({"task": task, "what": TASK_HELP[task], "model": got.model.id,
                             "graded": cal.samples(got.model.id, task), "seen": mix.get(task, 0)})
         return out
+
+    # --- switch tests --------------------------------------------------------------------
+    def tested(self, task: str, mode: str, a: str, b: str, *, run: str, ok: bool, kept: int,
+               facts: int, cost: float, seconds: float, error: str = "") -> None:
+        self.store.execute(
+            "INSERT INTO switch_tests(run, task, mode, model_from, model_to, ok, kept, facts, "
+            "cost, seconds, error, ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,strftime('%s','now'))",
+            (run, task, mode, a, b, int(ok), kept, facts, cost, seconds, error[:300]))
+
+    def pairs(self) -> list[dict[str, Any]]:
+        """Switch results per ordered pair and mode, against the second model on its own.
+
+        Only a test that would come out this lopsided less than one time in twenty by
+        chance is called worse.
+        """
+        rows = self.store.execute(
+            "SELECT model_from AS a, model_to AS b, mode, SUM(ok) AS ok, COUNT(*) AS n, "
+            "SUM(kept) AS kept, SUM(facts) AS facts FROM switch_tests WHERE error='' "
+            "GROUP BY model_from, model_to, mode ORDER BY model_from, model_to, mode")
+        alone = {(r["b"], r["mode"]): r for r in rows if r["a"] == r["b"]}
+        out = []
+        for r in rows:
+            base = alone.get((r["b"], r["mode"]))
+            item = {k: r[k] for k in ("a", "b", "mode", "ok", "n", "kept", "facts")}
+            if r["a"] != r["b"] and base:
+                p = fewer(r["ok"], r["n"], base["ok"], base["n"])
+                item |= {"alone_ok": base["ok"], "alone_n": base["n"], "p": round(p, 4),
+                         "worse": min(r["n"], base["n"]) >= MIN_PAIR and p < 0.05}
+            out.append(item)
+        return out
+
+    def warning(self, a: str, b: str) -> str:
+        """Said before a switch that this user's own tests found worse; "" otherwise."""
+        for r in self.pairs():
+            if (r["a"], r["b"]) == (a, b) and r.get("worse"):
+                return (f"In your switch tests {b} finished {r['ok']} of {r['n']} tasks after "
+                        f"taking over from {a}, and {r['alone_ok']} of {r['alone_n']} on its own")
+        return ""
+
+
+def fewer(ok: int, n: int, base_ok: int, base_n: int) -> float:
+    """One-sided Fisher exact test: chance of this few successes if nothing differs."""
+    total, good = n + base_n, ok + base_ok
+    low = max(0, good - base_n)
+    return sum(math.comb(good, k) * math.comb(total - good, n - k)
+               for k in range(low, ok + 1)) / math.comb(total, n)

@@ -135,6 +135,11 @@ export function suggested(state, use) {
     el("span", {}, `${WORK[r.task] || r.what}: `, el("b", {}, short(r.model)),
       el("small", {}, r.graded ? `from ${r.graded} graded ${r.graded === 1 ? "turn" : "turns"} of yours and the starting estimate` : "starting estimate, no graded turns yet")),
     button("Use", () => use(r.model))));
+  const pairs = state.pairs.filter((r) => r.a !== r.b).map((r) => el("li", { class: r.worse ? "bad" : "" },
+    `${short(r.a)} to ${short(r.b)}${r.mode === "stopped" ? ", stopped half way" : ""}`,
+    el("small", { class: "num" }, `${r.ok} of ${r.n} tasks passed${r.alone_n ? `; ${short(r.b)} alone ${r.alone_ok} of ${r.alone_n}` : ""}${r.worse ? ". Worse than chance explains." : ""}`)));
   return [el("h2", {}, "Suggested for your work"),
-    rows.length ? el("ul", { class: "rows" }, rows) : el("p", { class: "dim" }, "No model is ready, so there is nothing to suggest.")];
+    rows.length ? el("ul", { class: "rows" }, rows) : el("p", { class: "dim" }, "No model is ready, so there is nothing to suggest."),
+    el("h2", {}, "Your switch tests"),
+    pairs.length ? el("ul", { class: "rows" }, pairs) : el("p", { class: "dim" }, "None yet. ", el("code", {}, "rce-sentinel switch-test"), " measures whether a switch between two of your models costs quality.")];
 }
