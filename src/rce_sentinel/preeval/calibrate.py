@@ -109,8 +109,10 @@ def fit(evidence: list[Evidence], registry: ModelRegistry,
 def calibrate(store: Store, registry: ModelRegistry) -> Calibration:
     evidence = [(r["model"], r["task_type"] or "", _difficulty(r["difficulty"]),
                  int(r["success"]))
-                for r in store.execute("SELECT model, task_type, difficulty, success "
-                                       "FROM outcomes")]
+                for r in store.execute(   # a harness turn may be graded again; the last counts
+                    "SELECT model, task_type, difficulty, success FROM outcomes WHERE id IN "
+                    "(SELECT MAX(id) FROM outcomes GROUP BY CASE WHEN session_id LIKE "
+                    "'harness:%' THEN session_id ELSE CAST(id AS TEXT) END)")]
     speeds: dict[str, list[float]] = {}
     for r in store.execute(
             "SELECT model, tokens_out, latency_ms FROM llm_calls WHERE simulated=0 AND "

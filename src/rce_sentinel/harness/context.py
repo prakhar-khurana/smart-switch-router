@@ -11,6 +11,7 @@ once made (a checkpoint): the prefix stays byte-identical and provider caches ke
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ FILL = 0.85               # share of the window used, for estimate error
 TAIL_SHARE = 0.5          # of the budget, kept verbatim after a checkpoint
 PACK_SHARE = 0.4
 RESULT_SHARE = 0.25       # one tool result, in packed views
+REUSE_SHARE = 0.6         # smallest pack taken over from another model, against our budget
 INDEX_ROWS = 40
 
 
@@ -94,16 +96,23 @@ def _index_row(m: Msg, calls: dict[str, Any]) -> str:
 
 
 def build_pack(msgs: list[Msg], title: str, session: str, root: Path,
-               max_tokens: int) -> str:
-    """Pack text for the older part of a session, from the log and the files on disk."""
+               max_tokens: int, checked: list[str] | None = None) -> str:
+    """Pack text for the older part of a session, from the log and the files on disk.
+
+    What a model said it did is kept apart from what the harness saw (`checked`).
+    """
     pack = ContextPack(goal=title, session=session)
     turns: list[list[Msg]] = []
     for m in msgs:
+        if m.note:
+            continue   # said again, up to date, in `checked` and in the newest note
         if m.role == "user" or not turns:
             turns.append([])
         turns[-1].append(m)
     commands: list[str] = []
     issues: list[str] = []
+    claims: list[str] = []
+    ruled: list[str] = []
     calls = {c.id: c.args for m in msgs for c in m.calls}
     for n, turn in enumerate(turns, 1):
         ask = f"(m{turn[0].seq}) {turn[0].text}" if turn[0].role == "user" else ""
@@ -121,6 +130,9 @@ def build_pack(msgs: list[Msg], title: str, session: str, root: Path,
                 kind, text = a.get("kind", ""), str(a.get("text", ""))
                 if kind == "resolved":
                     issues.clear()
+                elif kind == "ruled_out":
+                    if text := pack._clean(text):
+                        ruled.append(text)
                 else:
                     {"decision": state["decisions"], "plan": state["plan"]}.get(
                         kind, issues).append(text)
@@ -129,9 +141,9 @@ def build_pack(msgs: list[Msg], title: str, session: str, root: Path,
                 if f.is_file():
                     written[str(a["path"])] = f.read_bytes().decode(errors="replace")
         commands += [_index_row(m, calls).split(" ", 2)[2] for m in turn if m.name == "bash"]
-        said = [m.text for m in turn if m.role == "assistant" and m.text.strip()]
-        if said:
-            state["done"].append(said[-1])
+        said = [m for m in turn if m.role == "assistant" and m.text.strip()]
+        if said and (claim := pack._clean(said[-1].text)):
+            claims.append(claim + (" [this reply was cut off]" if said[-1].cut else ""))
         pack.update(n, model, {**state, "open_errors": issues}, written, ask)
     pack.verify_decisions(root)
     rows = [_index_row(m, calls) for m in msgs if m.seq and m.role != "user"]
@@ -142,14 +154,22 @@ def build_pack(msgs: list[Msg], title: str, session: str, root: Path,
             for f in pack.files.values():
                 f.interface = []
         if level == 2:
-            pack.done = [d[:120] for d in pack.done[-6:]]
+            claims = [c[:120] for c in claims[-6:]]
             pack.plan = []
         if level == 3:
             pack.asks = [a if len(a) < 300 else a[:220] + " [cut; recall it by id]"
                          for a in pack.asks]
         keep = INDEX_ROWS >> level
         parts = [pack.render()]
-        if commands:
+        if claims:
+            parts.append("WHAT EACH TURN REPORTED (the models' own words, not checked):\n"
+                         + "\n".join(f"- {c}" for c in claims))
+        if ruled:
+            parts.append("TRIED AND RULED OUT (do not repeat without a new reason):\n"
+                         + "\n".join(f"- {r}" for r in ruled[-12 >> level:]))
+        if checked:
+            parts.append("CHECKED BY THE HARNESS, up to this point:\n" + "\n".join(checked))
+        elif commands:
             parts.append("LAST COMMANDS:\n" + "\n".join(f"- {c}" for c in commands[-8 >> level:]))
         if rows:
             skipped = f" (newest {keep} of {len(rows)})" if len(rows) > keep else ""
@@ -163,7 +183,8 @@ def build_pack(msgs: list[Msg], title: str, session: str, root: Path,
 
 def build_view(msgs: list[Msg], checkpoints: list[dict[str, Any]], spec: ModelSpec, *,
                overhead: int, max_output: int, title: str, session: str, root: Path,
-               signer: Signer, shrink: float = 1.0) -> View:
+               signer: Signer, shrink: float = 1.0,
+               checked: Callable[[int], list[str]] | None = None) -> View:
     t0 = time.perf_counter()
     budget = budget_for(spec, overhead, max_output, shrink)
 
@@ -179,15 +200,21 @@ def build_view(msgs: list[Msg], checkpoints: list[dict[str, Any]], spec: ModelSp
         tail = [_clipped(m, limit) for m in msgs[cp["upto"]:]]
         return merge_roles([Msg("user", cp["text"]), *tail])
 
+    def usable(cp: dict[str, Any]) -> bool:
+        """A pack made for a much smaller window leaves out what this model could read."""
+        if cp.get("made_for") != spec.id and cp.get("room", 0) < budget * REUSE_SHARE:
+            return False
+        return signer.verify(cp["sig"], "checkpoint", session, cp["upto"], cp["text"])
+
     fresh = None
     for cp in reversed(checkpoints):
-        if signer.verify(cp["sig"], "checkpoint", session, cp["upto"], cp["text"]) \
-                and tokens(got := packed(cp)) <= budget:
+        if usable(cp) and tokens(got := packed(cp)) <= budget:
             break
     else:
         cut = _boundary(msgs, int(budget * TAIL_SHARE), limit)
-        text = build_pack(msgs[:cut], title, session, root, int(budget * PACK_SHARE))
-        cp = fresh = {"upto": cut, "text": text,
+        seen = checked(max(m.seq for m in msgs[:cut])) if checked and cut else None
+        text = build_pack(msgs[:cut], title, session, root, int(budget * PACK_SHARE), seen)
+        cp = fresh = {"upto": cut, "text": text, "made_for": spec.id, "room": budget,
                       "sig": signer.sign("checkpoint", session, cut, text)}
         got = packed(cp)
     return view(msgs=got, key=f"cp{cp['upto']}:{limit}", mode="packed", tokens=tokens(got),

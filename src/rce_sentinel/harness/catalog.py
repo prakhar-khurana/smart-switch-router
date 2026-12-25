@@ -66,6 +66,8 @@ def why_not(reg: ModelRegistry, spec: ModelSpec) -> str:
     if reg.is_available(spec):
         return ""
     p = reg.providers.get(spec.provider, {})
+    if reg.local_only and spec.egress:
+        return "you chose to keep everything on this computer"
     if reg.is_down(spec):
         return f"refused with HTTP {reg.down_status.get(spec.id, 0)}"
     if p.get("local"):

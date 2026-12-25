@@ -11,19 +11,22 @@ import hmac
 import json
 import queue
 import secrets
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from rce_sentinel.harness import catalog
+from rce_sentinel.harness import catalog, transfer
 from rce_sentinel.harness.session import APPROVALS, Busy, Engine, Session
 from rce_sentinel.harness.tools import ToolError
+from rce_sentinel.portable import atif, importers
+from rce_sentinel.preeval.tags import TASK_HELP
 
 WEB = Path(__file__).parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-MAX_BODY = 4 * 1024 * 1024
+MAX_BODY = 32 * 1024 * 1024   # an imported conversation
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -129,21 +132,44 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["models", "refresh"] and method == "POST":
             catalog.refresh(eng.reg)
             self._json(self._state())
+        elif parts == ["prefs"] and method == "POST":
+            eng.set_prefs(**self._body())
+            self._json(self._state())
         elif parts == ["sessions"] and method == "POST":
             body = self._body()
             s = eng.create(str(body.get("model") or "auto"), str(body.get("approve") or "ask"))
             self._json(s.summary(), 201)
+        elif parts == ["imports"] and method == "GET":
+            self._json({"found": [{k: v for k, v in r.items() if k != "path"}
+                                  for r in importers.find(eng.workspace.root)]})
+        elif parts == ["imports"] and method == "POST":
+            self._json(self._import(self._body()).summary(), 201)
         elif len(parts) == 3 and parts[0] == "sessions":
             self._for_session(method, self._session(parts[1]), parts[2], query)
         else:
             raise ApiError(404, "not found")
 
+    def _import(self, body: dict[str, Any]) -> Session:
+        """From uploaded ATIF text, or from a conversation `imports` listed; never a path."""
+        if body.get("content"):
+            events, info = atif.read(str(body["content"]))
+        else:
+            hit = next((r for r in importers.find(self.engine.workspace.root)
+                        if (r["source"], r["id"]) == (body.get("source"), body.get("id"))), None)
+            if hit is None:
+                raise ApiError(404, "that conversation is no longer there")
+            events, info = importers.load(Path(hit["path"]), hit["source"])
+        return self.engine.adopt(events, info)
+
     def _state(self) -> dict[str, Any]:
         eng = self.engine
+        eng.rescan()
         rows = sorted((s.summary() for s in list(eng.sessions.values())),
                       key=lambda r: r["updated"], reverse=True)
         return {"workspace": str(eng.workspace.root), "approvals": APPROVALS,
-                "models": catalog.listing(eng.reg), "sessions": rows, "max_usd": eng.max_usd}
+                "models": catalog.listing(eng.reg), "sessions": rows, "max_usd": eng.max_usd,
+                "prefs": {**asdict(eng.personal.prefs), "default_usd": eng.default_usd},
+                "kinds": TASK_HELP, "suggested": eng.suggestions()}
 
     def _for_session(self, method: str, s: Session, what: str, query: dict[str, str]) -> None:
         if method == "GET":
@@ -151,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._events(s, int(query.get("after") or 0))
             elif what == "context":
                 self._json(self.engine.preview(s, query.get("model") or s.settings["model"]))
+            elif what == "export":
+                name, text = transfer.export(s, query.get("format") or "atif")
+                self._json({"name": name, "text": text})
             elif what == "changes":
                 self._json({"files": s.changes()})
             elif what == "rewind":
@@ -166,6 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             s.rewind(int(body.get("to") or 0), files=body.get("files") is not False)
         elif what == "stop":
             s.stop()
+        elif what == "grade":
+            if not isinstance(body.get("ok"), bool):
+                raise ApiError(400, "ok must be true or false")
+            s.grade(body["ok"])
         elif what == "answer":
             s.answer(str(body.get("call_id")), body.get("ok") is True,
                      body.get("remember") is True, str(body.get("reason") or ""))

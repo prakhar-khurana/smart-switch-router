@@ -11,6 +11,10 @@ session:
   max_output_tokens: 32000  # per call; small-window models get a quarter of their window
   command_timeout_s: 120
   prewarm_paid: false       # also pre-warm paid models on switch (costs one cache write)
+  # Variables that look like secrets (names with KEY, TOKEN, SECRET, PASSWORD and so on) are
+  # hidden from the commands models run. List the ones your tests need, e.g. [DB_PASSWORD].
+  # Provider API keys are always hidden.
+  allow_env: []
 
 providers:
   anthropic:

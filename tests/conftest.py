@@ -11,6 +11,9 @@ from rce_sentinel.config import Settings, load_settings
 from rce_sentinel.engine import Scanner
 from rce_sentinel.memory.store import Store
 from rce_sentinel.orchestrator.llm import MockProvider, ModelRegistry
+from tests.harness_kit import eng, make, stub
+
+__all__ = ["eng", "make", "stub"]
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TOOL_ROOT = Path(__file__).parents[1]

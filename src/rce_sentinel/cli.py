@@ -443,25 +443,33 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _harness(command: str, folder: str | None) -> Any:
+    """The coding harness for a project folder, or None when there is no such folder."""
+    from rce_sentinel.harness.session import Engine
+    from rce_sentinel.memory.store import Store
+
+    root = Path(folder or ".").expanduser().resolve()
+    if not root.is_dir():
+        print(f"{command}: {root} is not a folder", file=sys.stderr)
+        return None
+    settings = load_settings(root)
+    return Engine(settings, Store(settings.db_path), root)
+
+
 def cmd_app(args: argparse.Namespace) -> int:
     import webbrowser
 
     from rce_sentinel.harness.server import make_app
-    from rce_sentinel.harness.session import Engine
-    from rce_sentinel.memory.store import Store
 
-    root = Path(args.folder or args.repo or ".").expanduser().resolve()
-    if not root.is_dir():
-        print(f"app: {root} is not a folder", file=sys.stderr)
+    engine = _harness("app", args.folder or args.repo)
+    if engine is None:
         return 2
-    settings = load_settings(root)
-    engine = Engine(settings, Store(settings.db_path), root)
     try:
         server, link = make_app(engine, args.port)
     except OSError as exc:
         print(f"app: cannot listen on port {args.port}: {exc.strerror}", file=sys.stderr)
         return 2
-    print(f"workspace: {root}\nopen: {link}\n(the link holds this run's token; "
+    print(f"workspace: {engine.workspace.root}\nopen: {link}\n(the link holds this run's token; "
           "Ctrl-C stops)", flush=True)
     if not args.no_open:
         webbrowser.open(link)
@@ -472,6 +480,61 @@ def cmd_app(args: argparse.Namespace) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def cmd_handoff(args: argparse.Namespace) -> int:
+    from rce_sentinel.portable import atif, importers
+
+    if args.action == "check":
+        if not args.what:
+            print("handoff check: name a file", file=sys.stderr)
+            return 2
+        bad = atif.problems(Path(args.what).read_text(errors="replace"))
+        print("\n".join(bad) or f"{args.what}: valid {atif.SCHEMA}")
+        return 1 if bad else 0
+
+    from rce_sentinel.harness import transfer
+
+    engine = _harness("handoff", args.folder or args.repo)
+    if engine is None:
+        return 2
+    root = engine.workspace.root
+    mine = sorted(engine.sessions.values(), key=lambda s: s.events[-1]["ts"], reverse=True)
+    if args.action == "list":
+        for s in mine:
+            print(f"{s.id}  {s.evidence().state:<11}  {s.title}")
+        for r in importers.find(root):
+            print(f"{r['source']}:{r['id']}  {r['title']}")
+        return 0
+    try:
+        if args.action == "export":
+            s = next((s for s in mine if args.what in ("", s.id)), None)
+            if s is None:
+                raise ValueError(f"no session {args.what} in {root}")
+            name, text = transfer.export(s, args.format)
+            if args.output == "-":
+                print(text, end="")
+                return 0
+            target = Path(args.output or name)
+            if target.exists() and not args.force:
+                raise ValueError(f"{target} exists; add --force to replace it")
+            target.write_text(text, encoding="utf-8")
+            print(f"wrote {target}")
+            return 0
+        path, source = Path(args.what), ""
+        if not path.is_file():
+            want, _, sid = args.what.partition(":")
+            hit = next((r for r in importers.find(root)
+                        if r["source"] == want and sid in ("", r["id"])), None)
+            if hit is None:
+                raise ValueError(f"no file or conversation {args.what!r}; see: handoff list")
+            path, source = Path(hit["path"]), hit["source"]
+        s = engine.adopt(*importers.load(path, source))
+        print(f"imported as session {s.id}: {s.title}\nopen it with: rce-sentinel app {root}")
+        return 0
+    except (ValueError, OSError) as exc:
+        print(f"handoff: {exc}", file=sys.stderr)
+        return 2
 
 
 def usage_summary(store: Any, since: float) -> dict[str, Any]:
@@ -803,6 +866,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("folder", nargs="?", help="project to work in (default: this folder)")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
+    ho = sub.add_parser("handoff", help="move conversations in and out: ATIF v2.0, HANDOFF.md")
+    ho.add_argument("action", choices=["list", "export", "import", "check"])
+    ho.add_argument("what", nargs="?", default="",
+                    help="export: session id (default: newest). import: a file, or "
+                         "claude-code[:id] or codex[:id]. check: a file")
+    ho.add_argument("--folder", help="project folder (default: this folder)")
+    ho.add_argument("--format", choices=["atif", "md"], default="atif")
+    ho.add_argument("-o", "--output", default="", help="file to write; - prints it")
+    ho.add_argument("--force", action="store_true", help="replace an existing file")
     sv = sub.add_parser("serve", help="OpenAI-compatible proxy; model 'auto' routes")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8787)
@@ -820,7 +892,7 @@ HANDLERS = {"install-hooks": cmd_install_hooks, "scan": cmd_scan, "hook": cmd_ho
             "cost-report": cmd_cost_report, "cache": cmd_cache, "osv-import": cmd_osv_import,
             "route": cmd_route, "session": cmd_session, "outcome": cmd_outcome,
             "calibrate": cmd_calibrate, "bench": cmd_bench, "serve": cmd_serve,
-            "app": cmd_app,
+            "app": cmd_app, "handoff": cmd_handoff,
             "usage": cmd_usage, "retention": cmd_retention, "vectors": cmd_vectors}
 
 

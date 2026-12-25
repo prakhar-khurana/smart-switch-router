@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+CUT = ("stopped", "length", "cut")   # a reply that ends too early
 INTERRUPTED = "Interrupted before this tool finished. Nothing is known about its effect."
 
 
@@ -46,6 +47,8 @@ class Msg:
     ok: bool = True
     model: str = ""
     native: dict[str, Any] | None = field(default=None, compare=False)
+    note: bool = False    # written by the harness, not by the user
+    cut: bool = False     # stopped or cut off before it was finished
 
     def size(self) -> int:
         return len(self.text) + sum(len(c.name) + len(json.dumps(c.args)) + len(c.bad)
@@ -56,6 +59,7 @@ def from_events(events: Iterable[dict[str, Any]]) -> list[Msg]:
     """Messages in order. A call with no result (crash, kill) gets an explicit one."""
     out: list[Msg] = []
     waiting: dict[str, str] = {}
+    fresh = -1   # where this turn's harness note sits while no model has answered it
 
     def settle() -> None:
         for cid, name in waiting.items():
@@ -72,7 +76,26 @@ def from_events(events: Iterable[dict[str, Any]]) -> list[Msg]:
             calls = tuple(ToolCall(**c) for c in ev.get("calls") or [])
             waiting.update({c.id: c.name for c in calls})
             out.append(Msg("assistant", ev.get("text", ""), ev["seq"], calls,
-                           model=ev.get("model", ""), native=ev.get("native")))
+                           model=ev.get("model", ""), native=ev.get("native"),
+                           cut=ev.get("stop") in CUT))
+            fresh = -1
+        elif kind == "done":
+            fresh = -1
+        elif kind == "handoff" and not ev.get("text"):
+            if fresh >= 0:   # the model that note was for failed, and this one needs none
+                out.pop(fresh)
+            fresh = -1
+        elif kind == "handoff":
+            settle()
+            row = Msg("user", ev["text"], ev["seq"], note=True)
+            if fresh >= 0:          # the model it was written for never replied
+                out[fresh] = row
+            elif out and out[-1].role == "user" and not out[-1].note:
+                fresh = len(out) - 1   # facts first, so the user's request stays last
+                out.insert(fresh, row)
+            else:
+                fresh = len(out)
+                out.append(row)
         elif kind == "tool" and ev["call_id"] in waiting:
             waiting.pop(ev["call_id"])
             out.append(Msg("tool", ev["text"], ev["seq"], call_id=ev["call_id"],

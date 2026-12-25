@@ -13,7 +13,9 @@
   <div class="brand"><img src="icon.svg" alt="" width="20" height="20"><span>smart-switch-router</span></div>
   <p id="folder" class="folder"></p>
   <button id="new" class="btn wide" type="button">New session</button>
+  <button id="import" class="btn quiet wide" type="button">Go on from another tool</button>
   <nav id="sessions"></nav>
+  <button id="settings" class="btn quiet wide" type="button">Your settings</button>
 </aside>
 
 <main>
@@ -21,6 +23,7 @@
     <button id="show-side" class="btn quiet narrow-only" type="button" aria-expanded="false">Sessions</button>
     <h1 id="title">New session</h1>
     <span id="spend" class="num" title="Spend at API list prices, and this session's limit"></span>
+    <button id="export" class="btn quiet" type="button" hidden>Export</button>
     <button id="show-panel" class="btn quiet" type="button" aria-expanded="true">Details</button>
   </header>
 
@@ -58,5 +61,6 @@
   <section role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden></section>
   <section role="tabpanel" id="pane-models" aria-labelledby="tab-models" hidden></section>
 </aside>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 </body>
 </html>

@@ -17,17 +17,22 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
+
+from rce_sentinel.harness.secrets import MARK, restores_a_mark
 
 MAX_OUTPUT = 30_000       # characters a model sees from one call
 MAX_STORED = 400_000      # characters kept for recall
 MAX_FILE = 2_000_000
+MAX_TREE = 20_000         # files watched for changes; larger folders are not watched
+Tree = dict[str, list[int]]   # path: [size, mtime_ns]
 OFF_LIMITS = {".git", ".rce-sentinel"}   # repository internals; session logs and state
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
              ".rce-sentinel", ".pytest_cache", ".ruff_cache"}
-_SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample)[^/]*)?|[^/]*\.(pem|key|p12|pfx)|"
-                     r"id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|\.netrc|\.npmrc|"
-                     r"service-account[^/]*\.json)$", re.I)
+SECRET_FILE = re.compile(r"(^|/)(\.env(\.(?!example|sample)[^/]*)?|[^/]*\.(pem|key|p12|pfx)|"
+                         r"id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|\.netrc|\.npmrc|"
+                         r"service-account[^/]*\.json)$", re.I)
 
 
 def _tool(name: str, description: str, required: list[str], **props: Any) -> dict[str, Any]:
@@ -58,8 +63,9 @@ TOOLS = [
           command=_s("The command"),
           timeout={"type": "integer", "description": "Seconds before it is stopped"}),
     _tool("note", "Record a decision, plan or open issue so any later model keeps to it. "
-          "resolved closes the open issues.", ["kind", "text"],
-          kind=_s("What it is", enum=["decision", "plan", "issue", "resolved"]),
+          "resolved closes the open issues. ruled_out records an approach that was tried and "
+          "given up, with the reason.", ["kind", "text"],
+          kind=_s("What it is", enum=["decision", "plan", "issue", "resolved", "ruled_out"]),
           text=_s("One sentence")),
     _tool("recall", "Get back earlier context in full: by id (m12), or search it by text.",
           [], id=_s("Message id such as m12"), query=_s("Text to find"),
@@ -80,7 +86,7 @@ class Result:
     full: str = ""                # untruncated output, when longer
     diff: str = ""
     undo: dict[str, Any] | None = None   # {"path", "before", "after": digest}
-    extra: dict[str, Any] = field(default_factory=dict)
+    touched: list[str] = field(default_factory=list)   # files a command changed
 
 
 def check_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -127,6 +133,11 @@ def unified(path: str, before: str, after: str) -> str:
     return clip("\n".join(rows), 60_000)
 
 
+def tree_diff(old: Tree, new: Tree) -> list[str]:
+    """Paths added, removed or changed between two snapshots."""
+    return sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+
+
 class Workspace:
     def __init__(self, root: Path, *, timeout: int = 120, drop_env: set[str] | None = None):
         self.root = root.resolve()
@@ -149,11 +160,11 @@ class Workspace:
         """read, write, exec, or secret (always needs approval)."""
         if name in ("read_file", "write_file", "edit_file"):
             rel = str(args.get("path", ""))
-            if _SECRET.search(rel) or _SECRET.search(self.path(rel).as_posix()):
+            if SECRET_FILE.search(rel) or SECRET_FILE.search(self.path(rel).as_posix()):
                 return "secret"
         return RISK.get(name, "read")
 
-    def files(self, glob: str = "") -> list[str]:
+    def _names(self) -> list[str]:
         """Tracked and untracked files git does not ignore; a plain walk outside git."""
         try:
             got = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"],
@@ -164,8 +175,25 @@ class Workspace:
             for base, dirs, found in os.walk(self.root):
                 dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
                 names += [(Path(base) / f).relative_to(self.root).as_posix() for f in found]
-        names = sorted(n for n in set(names) if not SKIP_DIRS & set(n.split("/"))
-                       and (self.root / n).is_file())
+        return sorted(n for n in set(names) if not SKIP_DIRS & set(n.split("/")))
+
+    def snapshot(self) -> Tree | None:
+        """Size and time of every file, to see what a command or someone else changed."""
+        names = self._names()
+        if len(names) > MAX_TREE:
+            return None
+        out: Tree = {}
+        for n in names:
+            try:
+                st = os.stat(os.path.join(self.root, n))
+            except OSError:
+                continue
+            if S_ISREG(st.st_mode):
+                out[n] = [st.st_size, st.st_mtime_ns]
+        return out
+
+    def files(self, glob: str = "") -> list[str]:
+        names = [n for n in self._names() if (self.root / n).is_file()]
         if glob:
             flat = glob.replace("**/", "*")
             names = [n for n in names if fnmatch.fnmatch(n, glob) or fnmatch.fnmatch(n, flat)
@@ -195,15 +223,25 @@ class Workspace:
             raise ToolError(f"{args['path']} is a folder")
         before = self.text_of(target, args["path"], exact=True) if target.exists() else None
         if name == "write_file":
-            return target, before, args["content"]
+            return target, before, self._unmarked(before, args["content"])
         if before is None:
             raise ToolError(f"no such file: {args['path']}")
         n = before.count(args["old"]) if args["old"] else 0
+        if n == 0 and MARK in args["old"]:
+            raise ToolError("old text contains a removal mark; the file holds the real secret "
+                            "there. Pick old text that leaves that value out")
         if n == 0:
             raise ToolError("old text not found; read the file and copy it exactly")
         if n > 1 and not args.get("all"):
             raise ToolError(f"old text occurs {n} times; add context or set all")
-        return target, before, before.replace(args["old"], args["new"])
+        return target, before, self._unmarked(before, before.replace(args["old"], args["new"]))
+
+    @staticmethod
+    def _unmarked(before: str | None, after: str) -> str:
+        if restores_a_mark(before, after):
+            raise ToolError("this would write a removal mark where a real secret belongs. "
+                            "Leave that line as it is, or read the value from the environment")
+        return after
 
     def preview(self, name: str, args: dict[str, Any]) -> str:
         """The diff a write would make, for the approval card."""
@@ -231,7 +269,7 @@ class Workspace:
         return Result("\n".join(names[:400]) + more or "(no files)")
 
     def _search(self, a: dict[str, Any], _: threading.Event) -> Result:
-        names = [n for n in self.files(a.get("glob", "")) if not _SECRET.search(n)]
+        names = [n for n in self.files(a.get("glob", "")) if not SECRET_FILE.search(n)]
         out: list[str] = []
         for i in range(0, len(names), 500):
             try:
@@ -298,6 +336,7 @@ class Workspace:
     def _bash(self, a: dict[str, Any], cancel: threading.Event) -> Result:
         limit = min(max(a.get("timeout", self.timeout), 1), 1800)
         env = {k: v for k, v in os.environ.items() if k not in self.drop_env}
+        tree = self.snapshot()
         proc = subprocess.Popen(["bash", "-c", a["command"]], cwd=self.root, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -327,8 +366,10 @@ class Workspace:
         out = b"".join(chunks).decode(errors="replace").rstrip()
         status = why or f"exit code {proc.returncode}"
         full = f"{out}\n[{status}]".lstrip()
+        after = self.snapshot() if tree is not None else None
+        touched = tree_diff(tree, after) if tree is not None and after is not None else []
         return Result(clip(full), ok=proc.returncode == 0 and not why,
-                      full=full if len(full) > MAX_OUTPUT else "")
+                      full=full if len(full) > MAX_OUTPUT else "", touched=touched[:200])
 
 
 def _kill(proc: subprocess.Popen[bytes]) -> None:

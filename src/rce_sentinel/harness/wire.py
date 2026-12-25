@@ -55,7 +55,7 @@ class Cancelled(Exception):
 class Reply:
     text: str = ""
     calls: list[ToolCall] = field(default_factory=list)
-    stop: str = "end"            # end | tools | length | refusal
+    stop: str = ""   # end | tools | length | refusal | cut (it broke off)
     tokens_in: int = 0           # whole prompt, cached part included
     cached: int = 0
     tokens_out: int = 0
@@ -408,6 +408,8 @@ class ChatStream:
             self.extra.setdefault("reasoning_details", []).extend(d["reasoning_details"])
         for tc in d.get("tool_calls") or []:
             self._call(tc)
+        if ev.get("closed"):   # [DONE] without a finish_reason
+            self.r.stop = self.r.stop or "end"
         if fin := choice.get("finish_reason"):
             self.r.stop = {"length": "length", "content_filter": "refusal"}.get(fin, "end")
         piece = d.get("content") or ""
@@ -520,6 +522,7 @@ class ResponsesStream:
             self.r.tokens_in = int(u.get("input_tokens") or 0)
             self.r.tokens_out = int(u.get("output_tokens") or 0)
             self.r.cached = int((u.get("input_tokens_details") or {}).get("cached_tokens") or 0)
+            self.r.stop = "end"
             if kind == "response.incomplete":
                 why = (resp.get("incomplete_details") or {}).get("reason")
                 self.r.stop = "refusal" if why == "content_filter" else "length"
@@ -585,8 +588,9 @@ def cancellable(gen: Iterator[Any], cancel: threading.Event,
     def pump() -> None:
         try:
             for item in gen:
-                if cancel.is_set():
-                    break
+                if cancel.is_set():   # never _END: a cut reply must not pass as complete
+                    q.put(Cancelled())
+                    return
                 q.put(item)
             q.put(_END)
         except Exception as exc:   # handed to the consumer
@@ -607,6 +611,8 @@ def cancellable(gen: Iterator[Any], cancel: threading.Event,
         if item is _END:
             return
         if isinstance(item, Exception):
+            if isinstance(item, Cancelled) and on_cancel:
+                on_cancel()
             raise item
         yield item
 
@@ -725,6 +731,7 @@ class Wire:
             if shown:
                 on_text(shown)
         reply: Reply = parser.done()
+        reply.stop = reply.stop or ("end" if cli else "cut")   # the CLI reports its own errors
         reply.ttft_ms = ttft or (time.monotonic() - t0) * 1000
         if cut >= 0:
             if cli:
@@ -786,7 +793,7 @@ class Wire:
                 raise ProviderError(f"HTTP {status}: {text}", status, kind)
             pause = float(wait) if wait.replace(".", "", 1).isdigit() else 1.0 + attempt
             if cancel.wait(min(pause, MAX_WAIT_S)):
-                return
+                raise Cancelled
 
     @staticmethod
     def _sse(resp: httpx.Response) -> Iterator[dict[str, Any]]:
@@ -795,6 +802,7 @@ class Wire:
                 continue
             raw = line[5:].strip()
             if raw == "[DONE]":
+                yield {"closed": True}
                 return
             try:
                 ev = json.loads(raw)

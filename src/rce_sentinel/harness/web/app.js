@@ -1,16 +1,16 @@
 import { $, el, markdown, diffView, counts } from "./dom.js";
+import { exporting, importing, readsAlso, settings, short, suggested, work } from "./panels.js";
 
 const hash = new URLSearchParams(location.hash.slice(1));
 if (hash.get("t")) sessionStorage.setItem("token", hash.get("t"));
 const token = sessionStorage.getItem("token") || "";
 
 const app = { state: null, sid: null, stream: null, seq: 0, busy: false, steps: [], cards: new Map(),
-  who: "", mode: "", live: null, max: 0, cost: 0, ended: "" };
+  who: "", mode: "", live: null, cost: 0, ended: "", ready: true, note: null };
 const feed = $("feed");
 const n = (x) => Math.round(x).toLocaleString("en-US");
 const usd = (x) => (x === 0 ? "$0" : x < 0.01 ? `$${x.toFixed(4)}` : `$${x.toFixed(2)}`);
 const ms = (x) => (x < 0.1 ? "under 0.1 ms" : `${x.toFixed(1)} ms`);
-const short = (id) => id.split("/").pop();
 const family = (id) => app.state?.models.find((m) => m.id === id)?.family || "";
 
 async function api(path, body) {
@@ -30,6 +30,7 @@ function problem(text) {
 
 // --- feed -----------------------------------------------------------------------------
 function add(node) {
+  if (!app.ready) { feed.append(node); return node; }   // replaying: measure nothing
   const log = $("log");
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
   feed.querySelector(".empty")?.remove();
@@ -50,7 +51,7 @@ const rail = (...kids) => el("div", { class: "on-rail", data: { family: app.who 
 
 function working(text) {
   $("working")?.parentNode.remove();
-  if (!text) return;
+  if (!text || !app.ready) return;
   add(rail(el("div", { id: "working" }, el("i"), text)));
 }
 
@@ -80,7 +81,32 @@ function card(call) {
   add(rail(box));
 }
 
+function splice(ev, ...more) {
+  app.who = ev.family;
+  return add(el("div", { class: "splice", data: { family: ev.family } }, el("b", {}, short(ev.model)), ...more));
+}
+
+const removed = (k) => el("div", { class: "meta" }, `${k === 1 ? "1 secret value was" : `${k} secret values were`} removed before this was saved or sent.`);
+
+const told = { interrupted: "Told that the last turn did not finish", failing: "Told which check is failing",
+  unchecked: "Told what is not checked yet", checked: "Told what was checked", none: "Told what changed" };
+
 const on = {
+  meta(ev) {
+    if (!ev.imported) return;
+    app.from = ev.imported.from;
+    add(el("div", { class: "rewound" }, `Continued from ${app.from}. The next model is told that nothing in it was seen to work here.`));
+  },
+  handoff(ev) {
+    app.note = ev.text ? el("details", { class: "told" }, el("summary", {}, ev.ended ? told.interrupted : told[ev.state],
+      ev.outside.length > 0 && ", and which files something else changed"), el("pre", { class: "wrap" }, ev.text)) : null;
+  },
+  grade(ev) {
+    const row = $("verdict");
+    row?.replaceChildren(ev.ok ? "You said this worked." : "You said this did not work.",
+      ev.counted ? "" : " Several models shared the turn, so it counts for none of them.");
+    row?.removeAttribute("id");
+  },
   settings(ev) {
     $("model").value = ev.model;
     $("approve").value = ev.approve;
@@ -93,7 +119,8 @@ const on = {
       const row = app.state.sessions.find((s) => s.id === app.sid);
       if (row) { row.title = ev.text.slice(0, 80); list(); }
     }
-    const box = el("div", { class: "user", data: { seq: ev.seq } }, el("div", { class: "said" }, ev.text));
+    $("verdict")?.remove();
+    const box = el("div", { class: "user", data: { seq: ev.seq } }, el("div", { class: "said" }, ev.text, ev.cut > 0 && removed(ev.cut)));
     box.append(el("button", { class: "btn quiet rewind", type: "button", title: "Go back to just before this message",
       onclick: () => rewind(ev, box) }, "Rewind"));
     add(box);
@@ -116,16 +143,17 @@ const on = {
   },
   step(ev) {
     if (!app.busy) setBusy(true);
+    $("verdict")?.remove();
     app.steps.push(ev);
     const packed = ev.mode === "packed" && app.mode === "full" && !ev.switched_from;
+    const { note } = app;
+    app.note = null;
     if (ev.model !== app.model || packed) {
-      app.who = ev.family;
-      add(el("div", { class: "splice", data: { family: ev.family } },
-        el("b", {}, short(ev.model)),
+      splice(ev,
         ev.switched_from ? ` takes over from ${short(ev.switched_from)}` : "",
         ev.switched_from || packed ? el("div", { class: "meta num" }, `Reads ${reads(ev)}. Context ready in ${ms(ev.ms)}.`) : "",
-        ev.reason === "chosen by you" ? "" : el("div", { class: "meta" }, ev.reason)));
-    }
+        ev.reason === "chosen by you" ? "" : el("div", { class: "meta" }, ev.reason), note);
+    } else if (note) add(rail(note));
     app.model = ev.model;
     app.mode = ev.mode;
     working(`${short(ev.model)} is working`);
@@ -143,6 +171,10 @@ const on = {
   },
   assistant(ev) {
     on.reset();
+    if (ev.imported && ev.model !== app.model) {
+      app.model = ev.model;
+      splice(ev, ` in ${app.from || "another tool"}`);
+    }
     app.who = ev.family;
     app.cost += ev.cost || 0;
     spend();
@@ -152,7 +184,7 @@ const on = {
       const facts = [ev.ttft_ms && `first words after ${(ev.ttft_ms / 1000).toFixed(1)} s`,
         ev.tokens_in && `${n(ev.tokens_in)} in${ev.cached ? ` (${n(ev.cached)} cached)` : ""}, ${n(ev.tokens_out)} out`,
         ev.cost > 0 && usd(ev.cost), ev.stop === "length" && "cut at the output limit",
-        ev.stop === "refusal" && "declined by the model", ev.stop === "stopped" && "stopped"];
+        ev.stop === "refusal" && "declined by the model", ev.stop === "stopped" && "stopped", ev.stop === "cut" && "broke off early"];
       add(rail(markdown(ev.text), el("div", { class: "meta num" }, facts.filter(Boolean).join(" · "))));
     }
     (ev.calls || []).forEach(card);
@@ -170,7 +202,9 @@ const on = {
       { call_id: ev.call_id, ok, remember, reason: reason.value }).catch((e) => problem(e.message));
     const verb = { write: "Apply change", exec: "Run command", secret: "Allow access" }[ev.risk];
     c.body.replaceChildren(
-      ev.risk === "secret" ? el("p", {}, "This file may hold secrets. Its content would be sent to the model.") : "",
+      ev.risk === "secret" ? el("p", {}, ev.name === "read_file"
+        ? "This file may hold secrets. The model gets the names in it. Values that look secret are removed first, which can miss an unusual one."
+        : "This file may hold secrets. The model wants to change it.") : "",
       ev.diff ? diffView(ev.diff) : el("pre", {}, ev.args.command || ev.args.path),
       el("div", { class: "ask" },
         el("button", { class: "btn main", type: "button", onclick: reply(true, false) }, verb),
@@ -199,6 +233,7 @@ const on = {
       const code = ev.text.match(/\[(exit code \d+|stopped [^\]]+)\]\s*$/);
       c.state.textContent = ev.name === "bash" && code ? code[1] : ev.ok ? "done" : "failed";
     }
+    if (ev.cut > 0) c.state.append(ev.cut === 1 ? ", 1 secret removed" : `, ${ev.cut} secrets removed`);
     c.body.replaceChildren(ev.diff ? diffView(ev.diff) : el("pre", {}, ev.text));
     if (ev.diff) changes();
   },
@@ -209,11 +244,16 @@ const on = {
   done(ev) {
     app.ended = ev.reason;
     setBusy(false);
+    if (ev.reason === "done" && !ev.imported) verdict();
+    if (!app.ready) return;
     context();
     refresh();
   },
+  note(ev) { $("next").textContent = ev.text; },
   live(ev) {
+    app.ready = true;
     setBusy(ev.busy);
+    if (ev.busy && !ev.pending && app.model) working(`${short(app.model)} is working`);
     if (!ev.busy) {
       on.reset();
       for (const c of app.cards.values()) c.body.querySelector(".ask")?.remove();
@@ -228,6 +268,14 @@ const on = {
     else context();
   },
 };
+
+function verdict() {
+  $("verdict")?.remove();
+  const say = (ok) => () => api(`sessions/${app.sid}/grade`, { ok }).then(refresh, (e) => problem(e.message));
+  add(el("div", { id: "verdict", class: "verdict" }, "Did this work? ",
+    el("button", { class: "btn quiet", type: "button", onclick: say(true) }, "Yes"),
+    el("button", { class: "btn quiet", type: "button", onclick: say(false) }, "No")));
+}
 
 // --- rewind ---------------------------------------------------------------------------
 const ran = (k) => (k === 1 ? "1 command ran after this point; its effects" : `${k} commands ran after this point; their effects`);
@@ -283,7 +331,7 @@ async function watch(sid) {
           on[ev.type]?.(ev);
         }
       }
-    } catch (e) {
+    } catch {
       if (ctrl.signal.aborted) return;
       $("next").textContent = "Lost the connection to the app. Is it still running in the terminal? Trying again.";
     }
@@ -293,8 +341,9 @@ async function watch(sid) {
 
 function open(sid) {
   app.stream?.abort();
-  Object.assign(app, { sid, seq: 0, steps: [], cards: new Map(), who: "", model: "", mode: "", live: null, cost: 0, ended: "" });
+  Object.assign(app, { sid, seq: 0, steps: [], cards: new Map(), who: "", model: "", mode: "", live: null, cost: 0, ended: "", ready: !sid, note: null, from: "" });
   feed.replaceChildren();
+  $("export").hidden = !sid;
   const s = app.state.sessions.find((x) => x.id === sid);
   $("title").textContent = s?.title || "New session";
   history.replaceState(null, "", sid ? `#s=${sid}` : "#");
@@ -343,6 +392,11 @@ function models() {
     el("small", {}, `${m.provider}, ${n(m.window / 1000)}K window, ${m.price_out ? `$${m.price_in} in and $${m.price_out} out per 1M tokens` : "no per-token price"}`));
   const missing = Map.groupBy(app.state.models.filter((m) => !m.available), (m) => m.why);
   $("pane-models").replaceChildren(
+    ...suggested(app.state, (id) => {
+      if (![...pick.options].some((o) => o.value === id)) return;
+      pick.value = id;
+      pick.dispatchEvent(new Event("change"));
+    }),
     el("h2", {}, `Ready (${ready.length})`), el("ul", { class: "rows" }, ready.map(row)),
     el("h2", {}, "Not ready"),
     el("ul", { class: "rows" }, [...missing].map(([why, rows]) => el("li", {}, why, el("small", {}, rows.map((m) => short(m.id)).join(", "))))),
@@ -355,6 +409,7 @@ function models() {
 async function context() {
   const pane = $("pane-context");
   const sid = app.sid;
+  if (!app.ready) return;
   if (!sid) {
     $("next").textContent = "";
     pane.replaceChildren(el("p", { class: "dim" }, "Shows what the next model will read, once a conversation has started."));
@@ -366,11 +421,16 @@ async function context() {
   } catch { return; }
   if (sid !== app.sid) return;
   const name = short(v.model);
-  if (!app.busy) $("next").textContent = v.tokens > 1 && v.model !== "auto" ? `Next: ${name} reads ${reads(v)}` : "";
+  const near = v.work.state;
+  const also = v.note && { interrupted: ", and a note that the last turn did not finish", failing: ", and a note on the failing check",
+    unchecked: ", and a note on what is not checked yet" }[near];
+  if (app.busy) $("next").textContent = v.model !== "auto" && app.model && v.model !== app.model ? `${name} takes over after the current step` : "";
+  else if (v.tokens > v.budget * 1.1) $("next").textContent = `The last messages alone are too long for ${name}. Pick a model with a larger window.`;
+  else $("next").textContent = v.tokens > 1 && v.model !== "auto" ? `Next: ${name} reads ${reads(v)}${also || ""}` : "";
   const fill = el("div");
   fill.style.width = `${Math.min(100, (100 * v.tokens) / Math.max(v.budget, 1))}%`;
   const moves = app.steps.filter((s) => s.switched_from);
-  pane.replaceChildren(
+  pane.replaceChildren(...work(v.work),
     el("h2", {}, v.model === "auto" ? "Next model is picked when you send" : `What ${name} reads next`),
     v.model !== "auto" && el("div", { data: { family: family(v.model) } },
       el("div", { class: "gauge" }, fill),
@@ -378,11 +438,13 @@ async function context() {
     v.model !== "auto" && el("p", {}, v.mode === "full"
       ? "The full conversation fits, so nothing is summarised or left out."
       : `The full conversation does not fit this model. It reads a signed pack of the first ${v.recallable} messages, then the rest as written. It can fetch any original with recall.`),
+    v.note && el("details", { class: "told" }, el("summary", {}, "Note it gets with your next message"), el("pre", { class: "wrap" }, v.note)),
+    ...readsAlso(v),
     el("h2", {}, "Handoffs in this session"),
     moves.length ? el("ul", { class: "rows" }, moves.map((s) => el("li", { data: { family: s.family } },
       el("span", { class: "chip" }), `${short(s.switched_from)} to ${short(s.model)}`,
       el("small", { class: "num" }, `${s.mode === "full" ? "whole conversation" : "pack"}, ${n(s.tokens)} tokens, built in ${ms(s.ms)}`
-        + (s.reply?.ttft_ms ? `, first words after ${(s.reply.ttft_ms / 1000).toFixed(1)} s` : ""))))) 
+        + (s.reply?.ttft_ms ? `, first words after ${(s.reply.ttft_ms / 1000).toFixed(1)} s` : "")))))
       : el("p", { class: "dim" }, "None yet. Pick another model below and send a message."),
     v.pack && el("h2", {}, "Context pack"), v.pack && el("pre", {}, v.pack));
   pane.replaceChildren(...[...pane.childNodes].filter((x) => x.nodeType === 1));
@@ -391,6 +453,7 @@ async function context() {
 async function changes() {
   const pane = $("pane-changes");
   const sid = app.sid;
+  if (!app.ready) return;
   const none = el("p", { class: "dim" }, "No files changed in this session.");
   if (!sid) { pane.replaceChildren(none); return; }
   let files;
@@ -413,7 +476,7 @@ function setBusy(busy) {
   document.body.classList.toggle("busy", busy);
   $("send").hidden = busy;
   $("stop").hidden = !busy;
-  $("again").hidden = busy || !["stopped", "error", "limit", "length"].includes(app.ended);
+  $("again").hidden = busy || !["stopped", "error", "limit", "length", "cut", "crash"].includes(app.ended);
   if (!busy) working("");
 }
 
@@ -467,6 +530,18 @@ for (const id of ["model", "approve"]) {
   });
 }
 $("new").addEventListener("click", () => { open(null); $("text").focus(); });
+async function save(body) {
+  app.state = await api("prefs", body);
+  models();
+  spend();
+  context();
+}
+$("settings").addEventListener("click", () => settings(app.state, save));
+$("export").addEventListener("click", () => exporting(api, app.sid));
+$("import").addEventListener("click", () => importing(api, (s) => {
+  app.state.sessions.unshift(s);
+  open(s.id);
+}));
 $("show-side").addEventListener("click", (e) => {
   e.target.setAttribute("aria-expanded", String(document.body.classList.toggle("side")));
 });
@@ -493,6 +568,7 @@ try {
   models();
   const want = hash.get("s");
   open(app.state.sessions.some((s) => s.id === want) ? want : null);
+  if (!app.state.prefs.asked) settings(app.state, save);
 } catch (e) {
   feed.replaceChildren(el("div", { class: "empty" }, el("h2", {}, "The app did not open"), el("p", {}, e.message)));
 }
