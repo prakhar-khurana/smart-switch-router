@@ -38,6 +38,7 @@ class ModelSpec:
     tps: float | None = None      # output tokens per second prior; None = tier default
     long_above: int | None = None  # prompts above this many tokens use the long prices
     long_scale: float = 1.0        # price multiplier above long_above (Haiku 5.5: 5x)
+    wire: str = ""                 # model name sent to the API; "" = same as id
 
     def cost(self, tokens_in: int, tokens_out: int, cached: int = 0) -> float:
         fresh = max(tokens_in - cached, 0)
@@ -122,7 +123,8 @@ class ModelRegistry:
                              quality=_opt_float(m.get("quality")),
                              tps=_opt_float(m.get("tps")),
                              long_above=m.get("long_above"),
-                             long_scale=float(m.get("long_scale", 1.0)))
+                             long_scale=float(m.get("long_scale", 1.0)),
+                             wire=str(m.get("wire", "")))
                    for m in models_cfg.get("tiers", {}).get(tier, [])]
             for tier in TIERS
         }

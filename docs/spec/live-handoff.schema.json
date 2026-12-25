@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/prakhar-khurana/smart-switch-router/live-handoff/0.1/schema.json",
+  "title": "Live handoff record 0.1",
+  "description": "The data object of an ATIF v2.0 extension record whose namespace is https://github.com/prakhar-khurana/smart-switch-router/live-handoff.",
+  "type": "object",
+  "required": [
+    "version",
+    "goal",
+    "state",
+    "checks",
+    "files",
+    "claims"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^0\\."
+    },
+    "goal": {
+      "type": "string",
+      "description": "The first request, in the user's words."
+    },
+    "state": {
+      "enum": [
+        "interrupted",
+        "failing",
+        "unchecked",
+        "checked",
+        "none"
+      ]
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Every model that worked on it, in order of first use."
+    },
+    "checks": {
+      "type": "array",
+      "description": "The last run of each command that proves something.",
+      "items": {
+        "type": "object",
+        "required": [
+          "command",
+          "result",
+          "current",
+          "seen_by"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "passed",
+              "failed",
+              "unclear"
+            ]
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "True only when no file changed after the run and the writer saw the run itself."
+          },
+          "changed_since": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "action_id": {
+            "type": "string",
+            "description": "The ATIF action that ran it."
+          },
+          "seen_by": {
+            "enum": [
+              "harness",
+              "import"
+            ]
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "change",
+          "checked"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the project folder."
+          },
+          "change": {
+            "enum": [
+              "created",
+              "modified",
+              "deleted"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "checked": {
+            "type": "boolean",
+            "description": "A check passed after the last change to this file."
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "description": "What a model said at the end of a turn. Nobody confirmed it.",
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "complete"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "False when the reply was cut off."
+          }
+        }
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "description": "Choices later work depends on.",
+      "items": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ruled_out": {
+      "type": "array",
+      "description": "Approaches that were tried and given up, with the reason.",
+      "items": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "open_issues": {
+      "type": "array",
+      "description": "Known problems nobody has solved yet.",
+      "items": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "plan": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "interrupted": {
+      "type": "object",
+      "description": "Present when the last turn did not finish.",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "stopped",
+            "error",
+            "limit",
+            "length",
+            "refusal",
+            "cut",
+            "crash"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "reply_cut": {
+          "type": "boolean"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files the unfinished turn had already changed."
+        },
+        "stopped_commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Commands stopped part way; their effect is unknown."
+        },
+        "not_run": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Calls the model asked for that never ran."
+        },
+        "declined": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Calls the user refused."
+        }
+      }
+    },
+    "changed_outside": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Files something else changed after the last turn."
+    },
+    "omitted": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What the writer left out on purpose."
+    }
+  },
+  "if": {
+    "properties": {
+      "state": {
+        "const": "interrupted"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "interrupted"
+    ]
+  }
+}

@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = ["pytest>=8.0", "ruff>=0.5", "jsonschema[format]>=4.21"]
 ui = ["streamlit==1.50.0"]
 
 [project.scripts]

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Coding harness** (`harness/`, `rce-sentinel app [folder]`): an agent with file, search,
+  command, note and recall tools, and a local web app. Any model can take over a conversation
+  at any point. One append-only log is rendered for each model: whole when it fits, otherwise
+  as a signed pack plus recent turns, with every original available through `recall`.
+- Native streaming and tool calls for OpenAI chat, OpenAI Responses, Anthropic Messages and
+  Gemini, and a text protocol for the Claude CLI and models without tool calling.
+- Rewind to any message, with files restored unless something else changed them.
+- **What was checked, beside what was said** (`harness/evidence.py`): commands and exit codes,
+  files changed after the last passing check, edits by others, and how the last turn ended. The
+  next model gets it as a short note after a switch or a turn that did not finish.
+- **Switching during a turn**: a model picked while another works takes over after the step.
+- **Secret rules** (`harness/secrets.py`): values that look secret are removed from messages,
+  tool output, imports and exports before they are saved or sent, and secret variables are
+  hidden from commands (`session.allow_env` lets chosen ones through).
+- `AGENTS.md` and `CLAUDE.md` are read at session start and given to every model.
+- **Live handoff 0.1** (`docs/spec/live-handoff.md`): a draft record for passing on unfinished
+  work, carried in ATIF v2.0 files. `rce-sentinel handoff export|import|check|list`, and Export
+  and "Go on from another tool" in the app. Imports Claude Code and Codex conversations.
+- **Personal suggestions** (`harness/personal.py`): first-start questions, then evidence from
+  your own graded turns. Local-only mode and a spending limit per session.
+- `rce-sentinel switch-test`: measures whether a switch between two of your models costs quality.
+- `config/harness.yaml`: models and limits read only by the harness.
+- `wire` on a model entry: the name sent to the API when it differs from the id.
+
 ## 0.2.0 (2026-11-20)
 
 ### Added
