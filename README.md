@@ -344,9 +344,36 @@ An agent that reads, searches, edits and runs commands in one project folder. Pi
 - **It does not fit:** the model reads a signed pack of the older part (your requests word for word, decisions, plan, files) and the recent turns as written. The `recall` tool returns any original message or tool output, so shortening is never final.
 - **A single message too large for a model** is refused with a message, never cut without notice.
 
+**What was said and what was seen.** A model that writes "done, all tests pass" is making a claim. The harness keeps its own record beside it: which commands ran and their exit codes, which files changed after the last passing check, which files something else changed, and how the last turn ended. The Context tab shows this as "State of the work". When a different model takes over, or a turn was stopped, the next model gets a short note with these facts. You can read the note before you send.
+
+**Switching in the middle.** Stop a turn and pick another model, or pick one while the first is still working; it then takes over after the current step. The next model is told that the turn did not finish, which files it had already changed, which commands were cut off, and which calls never ran.
+
+**Project rules.** `AGENTS.md` and `CLAUDE.md` in the project folder (with their `@file` imports) are read once when a session starts and given to every model.
+
+**Secrets.** Values that look like keys, tokens or passwords are replaced with `[secret removed: NAME]` in your messages, tool output, project instructions, imports and exports, before anything is saved or sent. Variables with such names are hidden from commands; `session.allow_env` in [config/harness.yaml](config/harness.yaml) lets chosen ones through.
+
+**Suggestions that follow your work.** On first start the app asks what kinds of work you do and what matters most: quality, speed or price. This sets the first suggestions and what Automatic picks. After that, evidence takes over: a turn whose checks pass or fail, work you undo, and your answer to "Did this work?". This is kept in `~/.config/rce-sentinel/`, for all your projects, without your messages or code. You can also limit the harness to models on this computer and set a spending limit per session.
+
+**Test your own switches.** `switch-test` runs small coding tasks with one model, with a second taking over, and with the first stopped half way, then checks the finished code. A pair is called worse only with at least 5 runs on each side and a result that chance would give less than 1 time in 20. The app then warns before that switch, and Automatic avoids it.
+
+```bash
+rce-sentinel switch-test                                   # the two models you use most
+rce-sentinel switch-test --models a,b --runs 3 --max-usd 2
+rce-sentinel switch-test --report
+```
+
+**Coming from another tool, and leaving.** "Go on from another tool" lists the Claude Code and Codex conversations held in this folder. "Export" saves a conversation in the open ATIF v2.0 format, or as a short `HANDOFF.md`. Exports carry a [live handoff record](docs/spec/live-handoff.md): what was checked, what is only claimed, what was ruled out, and where the work stopped. The record is a draft other tools are welcome to use.
+
+```bash
+rce-sentinel handoff list                                  # conversations found in this folder
+rce-sentinel handoff import claude-code                    # the newest one
+rce-sentinel handoff export --format md
+rce-sentinel handoff check FILE
+```
+
 **Models.** Four native formats (OpenAI chat, OpenAI Responses, Anthropic Messages, Gemini), any OpenAI-compatible server, local Ollama models (found automatically), and Claude through your own `claude` login. Models without tool calling use a text protocol. Models and limits are in [config/harness.yaml](config/harness.yaml), merged over `models.yaml`; the scanner, proxy and benchmark do not read it. Automatic picks by rules and falls back when a model fails; a model you picked yourself is never replaced.
 
-**Approvals.** Ask before changes (default), edit files freely, or edit files and run commands. Files that look like secrets always need approval. File tools stay inside the project folder and out of `.git` and `.rce-sentinel`; provider API keys are removed from the environment of commands.
+**Approvals.** Ask before changes (default), edit files freely, or edit files and run commands. Files that look like secrets always need approval. File tools stay inside the project folder and out of `.git` and `.rce-sentinel`; provider API keys and other variables that look secret are removed from the environment of commands.
 
 **Rewind.** Every message has a Rewind button that takes the conversation back to just before it and restores files changed by the edit tools. It refuses to restore over a file that something else changed since, and it cannot undo what commands did; it says how many ran.
 
@@ -361,6 +388,16 @@ An agent that reads, searches, edits and runs commands in one project folder. Pi
 | llama3.2:3b | packed, 1,048 tokens | 10/10 | missed |
 
 Building the context took 0.03 to 0.32 ms. The new model still has to read it: first words came after about 3 to 5 s in live switches to llama3.2:3b. Picking a local model starts that reading while you type; for paid models this is off unless `prewarm_paid` is set, because it costs a cache write.
+
+Switches between Claude Haiku 5.5 and Claude Sonnet 5.6 (2026-12-25, `switch-test`, three of the four tasks, stopped at the spending limit after 20 of 32 runs, $0.80):
+
+| How | Tasks passed | Rules from the first turn kept |
+| :--- | :--- | :--- |
+| One model alone | 10/10 | 28/28 |
+| Second model takes over | 6/6 | 16/16 |
+| First model stopped half way, second goes on | 4/4 | 12/12 |
+
+Every run passed, so these tasks are too easy to tell the two models apart. They show that a switch did not break anything here, not that it never costs quality.
 
 ### Switch test: hand context between models
 
@@ -595,7 +632,7 @@ ruff check .      # All checks passed!
 - **Proxy**: `test_proxy.py` (auto routing headers, SSE streaming, outcome endpoint, pass-through of body and key to a stub upstream, usage capture, session handoff log, chat-only models, 502 on unreachable upstream, answer-cache hits as JSON and as a stream, bypass, skills in the forwarded system message, token on every route, non-loopback bind refused), `test_claude_proxy.py` (also: skills after Claude Code's cache breakpoints, none on small calls or log-only, kept on fallback, proxy token checked and never forwarded).
 - **Skills and answer cache**: `test_skills.py` (policy and env, idempotent injection into both request shapes), `test_answers.py` (key fields, signatures, expiry, eviction, stream reassembly with tool calls).
 - **Posture**: `test_posture.py` (owner-only key and database, git exposure, short token, forged rows).
-- **Coding harness**: `test_harness.py` (all four API formats reading a history written by the others against a strict stub, thinking blocks, packing and recall, fallback, approvals, stop, restart after a crash, rewind, workspace sandbox, server access checks).
+- **Coding harness**: `test_harness.py` (all four API formats reading a history written by the others against a strict stub, thinking blocks, packing and recall, fallback, approvals, stop, restart after a crash, rewind, workspace sandbox, server access checks), `test_switching.py` (what was checked and what was not, stopped, cut and crashed turns, switching mid-turn, edits by others, project instructions, secret rules), `test_portable.py` (exports against the official ATIF v2.0 schema, round trips, Claude Code and Codex imports), `test_personal.py` (grading, suggestions, local only, switch tests and their graders).
 - **CLI**: `test_live.py` (live progress log).
 
 ---
@@ -603,6 +640,9 @@ ruff check .      # All checks passed!
 ## Known Limitations
 
 - **The harness has run live only on Claude through the `claude` login and on llama3.2:3b.** The Anthropic, OpenAI, Gemini and other keyed APIs are tested against a stub; no keys were available.
+- **Secret removal is best effort.** It knows common key formats, names that sound secret, and the values of your own secret variables. An unusual secret can pass. Read an export before you share it.
+- **Importing from Codex is untested on real logs.** It was built from the published format and tested on made-up files. Claude Code import was tested on 15 real conversations. Gemini CLI and Cursor are not supported yet.
+- **Personal suggestions start as estimates.** They need graded turns to move, and a turn that several models shared counts for none of them.
 - **Harness commands are not sandboxed.** A command you approve runs with your user's rights and network. "Edit files and run commands" approves all of them, so use it only on projects and prompts you trust.
 - **Equal context is not equal skill.** A small model can be given every fact and still use it badly, and one vendor's hidden reasoning cannot be read by another vendor's model.
 - **Small models are weak reviewers.** Apple's on-device ~3B model is slow and unpredictable (7 to 50 s per call) and often fails the evidence check; a 3B verifier often dissents on correct verdicts. The design absorbs this, but it costs time.
